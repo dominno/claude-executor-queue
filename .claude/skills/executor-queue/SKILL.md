@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 # Executor queue
 
-version: 3.9.0
+version: 3.9.1
 ## Decide and prepare
 
 Use the project's ledger/queue if AGENTS.md or CLAUDE.md defines one. Use xq only when none exists.

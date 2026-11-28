@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import stat
 import time
 
 from ...adapters.codex_worktree import (same_repository, scratch_index, worktree_filter_overrides,
@@ -77,19 +78,25 @@ def inside_prune_tree(path, tree):
 
 
 def prune_activity(checkout):
-    """Birthtime where available, ctime conservatively elsewhere; include ignored files, never follow links."""
+    """Creation plus tracked, untracked and ignored file mtimes, excluding Git metadata."""
+    stamp = checkout.stat()
     gitdir = Path(runner.worktree_git(checkout, 'rev-parse', '--absolute-git-dir').strip())
-    stamps = [path.stat() for path in (checkout, gitdir)]
-    created = max(getattr(st, 'st_birthtime', st.st_ctime) for st in stamps)
-    latest = max(st.st_mtime for st in stamps)
-
-    def unreadable(exc):
-        raise exc
-
-    for tree in (checkout, gitdir):
-        for directory, folders, files in os.walk(str(tree), followlinks=False, onerror=unreadable):
-            for name in folders + files:
-                latest = max(latest, (Path(directory) / name).lstat().st_mtime)
+    # Keep the registration's birthtime as a creation guard even if checkout times are backdated.
+    # Its ctime is not a creation fallback: an index replacement changes that too.
+    created = max(getattr(stamp, 'st_birthtime', stamp.st_ctime), getattr(gitdir.stat(), 'st_birthtime', 0))
+    latest = created
+    # Include ignored output: even non-forced worktree removal would delete it.
+    # Git supplies NUL-separated work paths without descending through symlinks.
+    files = runner.worktree_git(checkout, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
+    files += runner.worktree_git(checkout, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z')
+    for name in files.split('\0'):
+        if name:
+            try:
+                stamp = (checkout / name).lstat()
+            except FileNotFoundError:
+                continue  # Deleted tracked paths are handled by the subsequent cleanliness check.
+            if not stat.S_ISDIR(stamp.st_mode):
+                latest = max(latest, stamp.st_mtime)
     return created, latest
 
 

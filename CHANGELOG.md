@@ -1,5 +1,14 @@
 # Changelog
 
+## v3.9 — 3.9.1 — 2026-11-29
+
+### Fixed
+- `prune` measures idle time from worktree creation and tracked, untracked and ignored work-file mtimes.
+  Fresh ignored output keeps a worktree, including at the 1-hour disk-pressure threshold. Git metadata
+  (including index refreshes from `git status`) and directory mtimes do not reset the idle window;
+  symlinks use their own mtimes. Missing tracked files are skipped by the activity scan, then refused
+  by the cleanliness check. Other cleanup safety checks are unchanged.
+
 ## v3.9 — 3.9.0 — 2026-11-28
 
 ### Added

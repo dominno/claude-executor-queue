@@ -165,6 +165,130 @@ def test_pressure_shortens_idle_only_for_merged_tasks(p, status, removed):
     assert p.receipt()['pressure'] is True
 
 
+@pytest.mark.parametrize('pressure', [False, True])
+@pytest.mark.parametrize('metadata', ['index', 'HEAD', 'logs/HEAD', 'refs/heads/scratch', '.git', 'directory'])
+def test_recent_git_metadata_does_not_reset_idle(p, pressure, metadata):
+    wt = p.wt()
+    p.task(wt)
+    if pressure:
+        p.clock[0] -= 11 * 3600
+        p.readings['repo_free_gb'] = 1
+    gitdir = Path(p.git('rev-parse', '--absolute-git-dir', cwd=wt))
+    index = gitdir / 'index'
+    before = index.read_bytes()
+    # A clean status really refreshes the index after an older work-file timestamp.
+    old = p.clock[0] - 24 * 3600
+    os.utime(wt / 'tracked', (old, old))
+    assert p.git('status', '--porcelain', cwd=wt) == ''
+    assert index.read_bytes() != before
+    if metadata == '.git':
+        path = wt / '.git'
+    elif metadata == 'directory':
+        path = gitdir
+    else:
+        path = gitdir / metadata
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(p.base + '\n')
+    os.utime(path, (p.clock[0], p.clock[0]))
+    assert p.cli('prune', '--execute') == 0
+    assert not wt.exists()
+    assert p.receipt()['pressure'] is pressure
+    assert next(r for r in p.receipt()['worktrees'] if r['path'] == str(wt))['decision'] == 'removed'
+
+
+@pytest.mark.parametrize('pressure', [False, True])
+@pytest.mark.parametrize('name', ['tracked', 'new file\nwith newline'])
+def test_recent_work_file_keeps_idle_worktree(p, pressure, name, capsys):
+    wt = p.wt()
+    p.task(wt)
+    if pressure:
+        p.clock[0] -= 11 * 3600
+        p.readings['repo_free_gb'] = 1
+    path = wt / name
+    if name != 'tracked':
+        path.write_text('unique work')
+    recent = p.clock[0] - 0.5 * 3600
+    os.utime(path, (recent, recent))
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists()
+    assert 'creation or modification is below' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('pressure', [False, True])
+@pytest.mark.parametrize('ignore_source', ['gitignore', 'exclude'])
+@pytest.mark.parametrize('name', ['scratch', 'render file\nwith newline'])
+def test_recent_ignored_file_keeps_idle_worktree(p, pressure, ignore_source, name, capsys):
+    wt = p.wt()
+    p.task(wt)
+    if pressure:
+        p.clock[0] -= 11 * 3600
+        p.readings['repo_free_gb'] = 1
+    directory_name = 'ignored' if ignore_source == 'gitignore' else 'local-scratch'
+    if ignore_source == 'exclude':
+        (p.repo / '.git/info/exclude').write_text(directory_name + '/\n')
+    directory = wt / directory_name
+    directory.mkdir()
+    scratch = directory / name
+    scratch.write_text('generated output')
+    recent = p.clock[0] - 0.5 * 3600
+    os.utime(scratch, (recent, recent))
+    assert p.git('status', '--porcelain', cwd=wt) == ''
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists()
+    assert scratch.read_text() == 'generated output'
+    assert 'creation or modification is below' in capsys.readouterr().out
+    row = next(r for r in p.receipt()['worktrees'] if r['path'] == str(wt))
+    assert row['decision'] == 'keep'
+    assert 'idle hours' in row['reason']
+
+
+def test_recent_directory_mtimes_do_not_reset_idle(p):
+    wt = p.wt()
+    (wt / 'ignored').mkdir()
+    for path in (wt, wt / 'ignored'):
+        os.utime(path, (p.clock[0], p.clock[0]))
+    assert p.cli('prune', '--execute') == 0
+    assert not wt.exists()
+
+
+@pytest.mark.parametrize('pressure', [False, True])
+def test_deleted_tracked_file_is_refused_as_not_clean(p, pressure, capsys):
+    wt = p.wt()
+    p.task(wt)
+    if pressure:
+        p.clock[0] -= 11 * 3600
+        p.readings['repo_free_gb'] = 1
+    (wt / 'tracked').unlink()
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists()
+    out = capsys.readouterr().out
+    assert 'non-ignored changes or untracked files' in out
+    assert 'safety check unavailable' not in out
+    row = next(r for r in p.receipt()['worktrees'] if r['path'] == str(wt))
+    assert row['decision'] == 'keep'
+    assert row['reason'] == 'non-ignored changes or untracked files'
+
+
+@pytest.mark.parametrize('recent_link', [False, True])
+def test_ignored_symlink_uses_own_mtime_without_following_target(p, recent_link):
+    wt = p.wt()
+    (wt / 'ignored').mkdir()
+    target = wt.parent / 'external-work'
+    target.mkdir()
+    output = target / 'render'
+    output.write_text('external render')
+    os.utime(output, (p.clock[0], p.clock[0]))
+    os.utime(target, (p.clock[0], p.clock[0]))
+    link = wt / 'ignored/link'
+    link.symlink_to(target, target_is_directory=True)
+    stamp = p.clock[0] if recent_link else p.clock[0] - 24 * 3600
+    os.utime(link, (stamp, stamp), follow_symlinks=False)
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists() is recent_link
+    assert output.read_text() == 'external render'
+
+
 def test_ignored_scratch_and_successful_project_check_are_removable(p):
     wt = p.wt('with space')
     (wt / 'ignored').mkdir()
