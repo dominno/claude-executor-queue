@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v3.9 — 3.9.0 — 2026-11-28
 
 ### Added
 - `prune [--execute] [--min-idle-hours N]`: conservative idle-worktree cleanup with per-worktree reasons,

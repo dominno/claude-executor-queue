@@ -1,4 +1,4 @@
 """executor_queue: the xq ledger package (scripts/xq.py is the entry point)."""
 
 
-VERSION = '3.8.0'
+VERSION = '3.9.0'
