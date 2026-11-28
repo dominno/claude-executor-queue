@@ -22,6 +22,7 @@ from ...core.state import check_id_collision, JOB_RE, valid_id
 from ...core.util import display_name, EXECUTORS, fail, LedgerConflict, LOCAL_EXECUTOR_LIMITS, OPTION_RE, STATUS_DIR
 from ...port import runner
 from ...port.adapter import adapter_for, ADAPTERS
+from .maintenance import disk_pressure, run_prune
 
 
 def preflight_worktree(root, a):
@@ -49,7 +50,15 @@ def preflight_worktree(root, a):
 
 def cmd_preflight(a):
     root = ledger.repo_root()
-    reasons, details = preflight_status(root, list(ledger.state(root).values()), config(root))
+    data = config(root)
+    if data.get('prune', {}).get('auto_on_pressure', False):
+        try:
+            if disk_pressure(root, data):
+                print('preflight disk pressure: running prune once')
+                run_prune(root, data, execute=True, pressure=True, protected=(a.worktree,) if a.worktree else ())
+        except (OSError, SystemExit) as exc:
+            print('WARN pressure prune unavailable: ' + str(exc))
+    reasons, details = preflight_status(root, list(ledger.state(root).values()), data)
     for detail in details:
         print(detail)
     refused = reasons[a.executor] + (preflight_worktree(root, a) if a.worktree else [])

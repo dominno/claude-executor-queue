@@ -1,5 +1,16 @@
 # Changelog
 
+## v3.9 — 3.9.0 — 2026-11-28
+
+### Added
+- `prune [--execute] [--min-idle-hours N]`: conservative idle-worktree cleanup with per-worktree reasons,
+  JSON receipts saved before removal, Git ancestry, ledger verification, keep-list/project-command and
+  process-cwd guards. Never removes the primary checkout, forces removal or deletes a branch. Cleanliness
+  checks include a fresh index to detect hidden tracked edits; all non-ignored untracked files keep a tree.
+- Optional config `prune` sets normal/pressure idle thresholds (12 h / 1 h), `keep_file`, `keep_if_command`,
+  `receipt_dir` and `auto_on_pressure` (default false). Pressure shortens idle only for ledger-merged worktrees.
+  Opted-in `preflight` attempts cleanup once before rechecking resource admission and protects its launch target.
+
 ## v3.8 — 3.8.0 — 2026-11-28
 
 ### Fixed: review after updating a worktree to main
