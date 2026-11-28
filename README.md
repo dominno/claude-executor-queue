@@ -213,7 +213,7 @@ All commands are `python3 "$xq" <command>`. Use `--help` on any of them for ever
 | Record | `assign` (a launched or `--queued` task) · `finish` (the actual result) · `cloud-envelope` (record a web batch and print its `/goal` message) |
 | Refresh | `poll` (Codex jobs, agy artifacts; `--wait` blocks) · `agy-sync` (agy delegate results) · `cloud-collect` (web session reports) |
 | Review | `status` (read the ledger; `--open`, `--json`) · `verify` (record a verdict) · `merge` (record an integration done in Git) |
-| Maintain | `ack` (silence a long healthy job) · `pause` (pause hook checks for an executor) · `close` (retire an entry) · `hook` (Stop hook) |
+| Maintain | `prune` (receipt and dry run; `--execute` removes safe idle worktrees) · `ack` (silence a long healthy job) · `pause` (pause hook checks for an executor) · `close` (retire an entry) · `hook` (Stop hook) |
 
 Exit codes: 0 means success; 1 means refused, failed or a PROBLEM; 2 means a usage error, or the hook found work
 that needs attention; 3 means `poll --wait` timed out.
@@ -229,6 +229,48 @@ Policy lives in an optional `.agents/config.json`. Every key has a default, so y
 Keys: `keep_busy`, `paused`, `limits`, `min_free_gb`, `max_load_per_cpu`, `main`, `context_files`, `brief_lint`,
 `scope_check`, `stale_base`, `ledger` and `import_map`. Each one is described in
 [Configuration](.claude/skills/executor-queue/references/configuration.md).
+
+`prune` configures safe worktree cleanup:
+
+```json
+{
+  "prune": {
+    "idle_hours": 12,
+    "pressure_idle_hours": 1,
+    "auto_on_pressure": false,
+    "keep_file": ".agents/keep-worktrees.txt",
+    "keep_if_command": ["python3", "scripts/keep-worktree.py"],
+    "receipt_dir": ".agents/review/prune"
+  }
+}
+```
+
+Every key is optional; omit `keep_file` and `keep_if_command` when unused. Run `python3 "$xq" prune` to
+see each decision, or add `--execute` to remove eligible worktrees with `git worktree remove`, without force
+or branch deletion. `--min-idle-hours N` overrides the normal idle threshold. Each run writes a JSON receipt
+including keeps, reasons, removal attempts and outcomes; the plan is saved before deletion. Failed removal
+exits 1. Receipts default to the already-private `.agents/review/prune/` directory.
+
+A worktree must have its HEAD reachable from the local integration branch (config `main`, origin/HEAD,
+then the primary checkout's branch), be clean, and have both its creation and latest modification at least
+the required hours ago. The age scan includes ignored files and Git worktree metadata; platforms without
+birthtime conservatively use ctime. Prune keeps the primary checkout, locked/missing worktrees, nested
+worktree parents, its own cwd and launch target, keep-list entries, and any tree with an active or unverified
+ledger task. It also keeps all non-ignored untracked files, including duplicates, and detects tracked edits
+hidden by index flags. Ignored scratch files can be removed with their worktree.
+
+`keep_file` and `receipt_dir` are repository-relative. The keep file lists one absolute or primary-checkout-relative
+worktree path per line; blank lines and lines starting with `#` are ignored. A missing/unreadable configured
+keep file keeps all candidates. `keep_if_command` is an argv list or quoted command string run from the primary
+checkout with the absolute worktree path appended. A nonzero exit, missing command or timeout keeps it.
+Review these project commands like code; no shell is used. The process cwd check requires `lsof`; any failed
+or incomplete safety probe keeps the worktree.
+
+Below `min_free_gb` on either the repository or temp volume, only worktrees whose associated ledger tasks are
+all verified and merged get the shorter `pressure_idle_hours` threshold. Git ancestry alone does not grant
+the shorter idle period. With `auto_on_pressure: true`, `preflight` runs one execute pass, prints the removals
+and new free space, then checks disk, load and executor slots again. It still refuses if capacity is insufficient.
+Automatic cleanup is off unless explicitly enabled, and protects the `--worktree` about to launch.
 
 ## What gets shared
 

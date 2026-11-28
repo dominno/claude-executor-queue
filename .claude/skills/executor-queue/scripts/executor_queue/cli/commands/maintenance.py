@@ -1,0 +1,234 @@
+"""Conservative, receipted worktree cleanup. No shell, force removal, branch deletion or network."""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import time
+
+from ...adapters.codex_worktree import (same_repository, scratch_index, worktree_filter_overrides,
+                                        worktree_status)
+from ...core import capacity, ledger, paths
+from ...core.config import config
+from ...core.repo import known_main, same_worktree
+from ...core.util import display_name, fail
+from ...port import runner
+
+
+def prune_clock():
+    return time.time()
+
+
+def disk_pressure(root, data):
+    readings = capacity.resource_readings(root)
+    return any(readings[volume + '_free_gb'] < data.get('min_free_gb', 5) for volume in ('repo', 'temp'))
+
+
+def prune_worktrees(root):
+    """NUL porcelain preserves paths with spaces, newlines and Git quote characters."""
+    text = runner.git('worktree', 'list', '--porcelain', '-z', cwd=root)
+    rows = []
+    for record in text.split('\0\0'):
+        fields = dict(field.partition(' ')[::2] for field in record.split('\0') if field)
+        if 'worktree' in fields:
+            rows.append(fields)
+    if not rows:
+        fail('prune: cannot determine primary checkout')
+    return rows
+
+
+def prune_main(root, data, rows):
+    main = known_main(root)
+    if not main and 'main' not in data:
+        main = rows[0].get('branch', '')
+        main = main[len('refs/heads/'):] if main.startswith('refs/heads/') else None
+    if not main:
+        fail('prune: cannot determine integration branch; set config main or origin/HEAD')
+    return runner.git('rev-parse', '--verify', 'refs/heads/' + main + '^{commit}', cwd=root).strip()
+
+
+def prune_keeps(root, settings):
+    """One absolute or primary-checkout-relative worktree path per line; blank lines and # comments ignored."""
+    name = settings.get('keep_file')
+    if not name:
+        return []
+    with paths.safe_open(root / name, os.O_RDONLY, 'r', encoding='utf-8') as stream:
+        lines = stream.read().splitlines()
+    return [(root / line.strip()).resolve() for line in lines if line.strip() and not line.lstrip().startswith('#')]
+
+
+def prune_cwds():
+    """Any failed or partial host probe is unknown, never proof that a worktree is idle."""
+    result = runner.run(['lsof', '-nP', '-a', '-d', 'cwd', '-Fn'])
+    names = [line[1:] for line in result.stdout.splitlines() if line.startswith('n')]
+    if result.returncode or result.stderr.strip() or not names or any(not os.path.isabs(n) for n in names):
+        raise OSError('lsof cwd probe unavailable or incomplete')
+    if any('\\' in name for name in names):
+        raise OSError('lsof cwd probe contains an escaped or ambiguous path')
+    return [Path(name).resolve() for name in names]
+
+
+def inside_prune_tree(path, tree):
+    try:
+        Path(path).resolve().relative_to(tree)
+        return True
+    except ValueError:
+        return False
+
+
+def prune_activity(checkout):
+    """Birthtime where available, ctime conservatively elsewhere; include ignored files, never follow links."""
+    gitdir = Path(runner.worktree_git(checkout, 'rev-parse', '--absolute-git-dir').strip())
+    stamps = [path.stat() for path in (checkout, gitdir)]
+    created = max(getattr(st, 'st_birthtime', st.st_ctime) for st in stamps)
+    latest = max(st.st_mtime for st in stamps)
+
+    def unreadable(exc):
+        raise exc
+
+    for tree in (checkout, gitdir):
+        for directory, folders, files in os.walk(str(tree), followlinks=False, onerror=unreadable):
+            for name in folders + files:
+                latest = max(latest, (Path(directory) / name).lstat().st_mtime)
+    return created, latest
+
+
+def prune_task_guard(checkout, tasks):
+    assigned = [t for t in tasks if same_worktree(t.get('worktree'), str(checkout))]
+    if any(t.get('status') in ('running', 'queued') for t in assigned):
+        return assigned, 'active task assigned in worktree'
+    if any(t.get('verdict') != 'pass' for t in assigned):
+        return assigned, 'unverified task assigned in worktree'
+    return assigned, None
+
+
+def prune_clean(checkout):
+    """Check both the real index and a fresh HEAD index (hidden edits cannot pass)."""
+    overrides = worktree_filter_overrides(checkout)
+    _, tracked, untracked, truncated, _ = worktree_status(checkout, config=overrides)
+    if tracked or untracked or truncated:
+        return 'non-ignored changes or untracked files'
+    with scratch_index(checkout) as index:
+        _, tracked, untracked, truncated, _ = worktree_status(checkout, index=index, config=overrides)
+        if tracked or untracked or truncated:
+            return 'non-ignored changes or untracked files (fresh index)'
+    return None
+
+
+def prune_idle_guard(root, checkout, main, hours):
+    head = runner.worktree_git(checkout, 'rev-parse', '--verify', 'HEAD^{commit}').strip()
+    if runner.run(['git', 'merge-base', '--is-ancestor', head, main], cwd=root).returncode:
+        return 'HEAD is not an ancestor of main'
+    created, modified = prune_activity(checkout)
+    if prune_clock() - max(created, modified) < hours * 3600:
+        return 'creation or modification is below {:.2f} idle hours'.format(hours)
+    return prune_clean(checkout)
+
+
+def prune_decision(root, row, rows, main, tasks, settings, keeps, pressure, idle, protected):
+    checkout = Path(row['worktree'])
+    if same_worktree(str(checkout), rows[0]['worktree']) or same_worktree(str(checkout), str(root)):
+        return 'primary checkout'
+    if 'locked' in row or 'prunable' in row:
+        return 'locked or missing worktree'
+    paths.safe_path(checkout)
+    checkout = checkout.resolve(strict=True)
+    if any(inside_prune_tree(p, checkout) for p in protected):
+        return 'protected cwd, launch worktree or receipt directory'
+    if any(inside_prune_tree(r['worktree'], checkout) for r in rows if r is not row):
+        return 'contains another registered worktree'
+    if checkout in keeps:
+        return 'keep list'
+    same_repository(root, checkout)
+    assigned, refusal = prune_task_guard(checkout, tasks)
+    if refusal:
+        return refusal
+    hours = idle if idle is not None else settings.get('idle_hours', 12)
+    if pressure and assigned and all(t.get('merged') for t in assigned):
+        hours = min(hours, settings.get('pressure_idle_hours', 1))
+    refusal = prune_idle_guard(root, checkout, main, hours)
+    if refusal:
+        return refusal
+    command = settings.get('keep_if_command')
+    if command:
+        argv = shlex.split(command) if isinstance(command, str) else list(command)
+        if runner.run(argv + [str(checkout)], cwd=root).returncode:
+            return 'keep_if_command returned non-zero or could not run'
+        refusal = prune_idle_guard(root, checkout, main, hours)
+        if refusal:
+            return refusal
+    if any(inside_prune_tree(cwd, checkout) for cwd in prune_cwds()):
+        return 'process cwd inside worktree'
+    return None
+
+
+def prune_remove(root, row, entry, receipt, path):
+    """The receipt must record the attempt before Git can remove anything."""
+    entry['decision'] = 'removal pending'
+    receipt['worktrees'].append(entry)
+    write_prune_receipt(path, receipt)
+    result = runner.run(['git', *runner.WORKTREE_GIT_CONFIG, 'worktree', 'remove', '--',
+                         row['worktree']], cwd=root, timeout=300)
+    entry.update(decision='error' if result.returncode else 'removed',
+                 reason='git worktree remove refused' if result.returncode else 'all safety rules pass')
+    return result.returncode == 0
+
+
+def write_prune_receipt(path, receipt, initial=False):
+    """Reserve and fsync the plan before any deletion; replace atomically after each attempt."""
+    target = path if initial else path.with_suffix('.tmp')
+    with paths.safe_open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 'w', encoding='utf-8') as stream:
+        json.dump(receipt, stream, indent=2)
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    if not initial:
+        os.replace(str(target), str(path))
+
+
+def run_prune(root, data, execute=False, pressure=None, min_idle_hours=None, protected=()):
+    settings = data.get('prune', {})
+    if pressure is None:
+        pressure = disk_pressure(root, data)
+    rows = prune_worktrees(root)
+    main = prune_main(root, data, rows)
+    directory = root / settings.get('receipt_dir', '.agents/review/prune')
+    paths.safe_path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + os.urandom(16).hex() + '.json')
+    receipt = dict(schema_version=1, timestamp=ledger.now(), execute=execute, pressure=pressure,
+                   main=main, worktrees=[])
+    write_prune_receipt(path, receipt, initial=True)
+    protected = tuple(protected) + (Path.cwd(), directory)
+    removed, failed = [], False
+    with ledger.ledger_lock(root):
+        tasks = list(ledger.state(root).values())
+        for row in rows:
+            entry = dict(path=row['worktree'], head=row.get('HEAD'), branch=row.get('branch'))
+            try:
+                keeps = prune_keeps(root, settings)
+                reason = prune_decision(root, row, rows, main, tasks, settings, keeps, pressure,
+                                        min_idle_hours, protected)
+                entry.update(decision='keep' if reason else 'would remove', reason=reason or 'all safety rules pass')
+            except (OSError, ValueError, RuntimeError, SystemExit) as exc:
+                entry.update(decision='keep', reason='safety check unavailable: ' + str(exc))
+            if entry['decision'] == 'would remove' and execute:
+                if prune_remove(root, row, entry, receipt, path):
+                    removed.append(row['worktree'])
+                else:
+                    failed = True
+            if not any(item is entry for item in receipt['worktrees']):
+                receipt['worktrees'].append(entry)
+            write_prune_receipt(path, receipt)
+            print('prune {} {}: {}'.format(entry['decision'], display_name(entry['path']),
+                                          display_name(entry['reason'])))
+    print('prune removed {}; receipt {}'.format(len(removed), path))
+    return 1 if failed else 0
+
+
+def cmd_prune(a):
+    root = ledger.repo_root()
+    try:
+        return run_prune(root, config(root), execute=a.execute, min_idle_hours=a.min_idle_hours)
+    except OSError as exc:
+        fail('prune: ' + str(exc))

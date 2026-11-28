@@ -8,6 +8,7 @@ from ..core.util import DURATION_RE, EXECUTORS, LOCAL_EXECUTOR_LIMITS, TASK_STAT
 from .commands.executors import cmd_agy_sync, cmd_cloud_collect, cmd_cloud_envelope, cmd_poll
 from .commands.read import cmd_events, cmd_hook, cmd_pause, cmd_status
 from .commands.record import cmd_ack, cmd_close, cmd_finish, cmd_merge, cmd_verify
+from .commands.maintenance import cmd_prune
 from .commands.setup import cmd_assign, cmd_brief_lint, cmd_compose, cmd_import, cmd_init, cmd_preflight, doctor
 
 
@@ -25,6 +26,16 @@ def acknowledgement_hours(value):
     hours = positive_hours(value)
     if hours > 8760:
         raise argparse.ArgumentTypeError('must be at most 8760 hours')
+    return hours
+
+
+def prune_idle_hours(value):
+    try:
+        hours = float(value)
+    except ValueError:
+        hours = -1
+    if not math.isfinite(hours) or hours < 0:
+        raise argparse.ArgumentTypeError('must be a finite nonnegative number of hours')
     return hours
 
 
@@ -174,6 +185,9 @@ def add_read_commands(command):
     s = command('pause', 'pause idle/stale enforcement for an executor', cmd_pause)
     s.add_argument('--executor', choices=EXECUTORS, required=True, help='executor to pause or resume')
     s.add_argument('--resume', action='store_true', help='resume instead of pausing')
+    s = command('prune', 'report safe merged worktree cleanup decisions and write a JSON receipt', cmd_prune)
+    s.add_argument('--execute', action='store_true', help='remove eligible worktrees; keep their branches')
+    s.add_argument('--min-idle-hours', type=prune_idle_hours, help='override prune.idle_hours (default 12)')
 
 
 def add_executor_commands(command):

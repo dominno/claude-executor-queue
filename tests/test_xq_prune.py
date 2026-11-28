@@ -1,0 +1,315 @@
+"""Pruning uses real temporary Git worktrees; host probes are deterministic and offline."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import load_xq
+
+
+@pytest.fixture
+def p(tmp_path, monkeypatch, isolated_queue_environment):
+    repo = (tmp_path / 'repo').resolve()
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    xq = load_xq()
+
+    def git(*args, cwd=None):
+        return subprocess.run(['git', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + os.devnull,
+                               *args], cwd=cwd or repo, capture_output=True, text=True, check=True).stdout.strip()
+
+    git('init', '-q', '-b', 'main')
+    git('config', 'user.email', 'fixture@example.invalid')
+    git('config', 'user.name', 'Fixture')
+    (repo / '.gitignore').write_text('.agents/\nignored/\n', encoding='utf-8')
+    (repo / 'tracked').write_text('base', encoding='utf-8')
+    git('add', '.')
+    git('commit', '-qm', 'base')
+    base = git('rev-parse', 'HEAD')
+    settings = dict(main='main', prune={})
+
+    def configure(**extra):
+        settings.update(extra)
+        (repo / '.agents').mkdir(exist_ok=True)
+        (repo / '.agents/config.json').write_text(json.dumps(settings), encoding='utf-8')
+
+    configure()
+    clock = [time.time() + 13 * 3600]
+    # Patch only prune's clock, not Git or the ledger's locking clock.
+    if hasattr(xq, 'prune_clock'):
+        monkeypatch.setattr(xq.module_of('prune_clock'), 'prune_clock', lambda: clock[0])
+    real_run = xq.run
+    lsof = SimpleNamespace(returncode=0, stdout='p1\nn/\n', stderr='')
+
+    def run(argv, **kwargs):
+        return lsof if argv[0] == 'lsof' else real_run(argv, **kwargs)
+
+    monkeypatch.setattr(xq.module_of('run'), 'run', run)
+    readings = dict(load=0, cpus=2, repo_free_gb=10, temp_free_gb=10)
+    monkeypatch.setattr(xq.module_of('resource_readings'), 'resource_readings', lambda root: readings.copy())
+    monkeypatch.setattr(xq.module_of('live_process_counts'), 'live_process_counts',
+                        lambda samples=None: dict(codex=0, agy=0))
+
+    def cli(*args):
+        monkeypatch.setattr(sys, 'argv', ['xq', *args])
+        return xq.main()
+
+    def wt(name='wt'):
+        path = tmp_path / name
+        git('worktree', 'add', '-qb', 'xq/' + name.replace(' ', '-'), str(path), 'main')
+        return path
+
+    def task(path, status='merged', tid='t'):
+        xq.append(repo, dict(event='assign', id=tid, executor='codex', worktree=str(path), base=base,
+                            queued=status == 'queued'))
+        if status == 'queued':
+            return
+        if status != 'running':
+            xq.append(repo, dict(event='finish', id=tid, status='done', summary='fixture'))
+        if status in ('verified', 'merged'):
+            xq.append(repo, dict(event='verify', id=tid, verdict='pass', by='reader', head=base))
+        if status == 'merged':
+            xq.append(repo, dict(event='merge', id=tid, commit=base))
+
+    def receipt():
+        files = list((repo / settings['prune'].get('receipt_dir', '.agents/review/prune')).glob('*.json'))
+        assert len(files) == 1
+        return json.loads(files[0].read_text(encoding='utf-8'))
+
+    return SimpleNamespace(**locals())
+
+
+def test_dry_run_then_execute_keeps_main_and_branch_and_writes_receipt(p, capsys):
+    wt = p.wt()
+    assert p.cli('prune') == 0
+    assert wt.exists()
+    assert 'would remove' in capsys.readouterr().out
+    assert p.receipt()['execute'] is False
+    for file in (p.repo / '.agents/review/prune').glob('*.json'):
+        file.unlink()
+    assert p.cli('prune', '--execute') == 0
+    assert not wt.exists()
+    assert p.repo.exists()
+    assert p.git('rev-parse', 'xq/wt') == p.base
+    rows = p.receipt()['worktrees']
+    assert next(r for r in rows if r['path'] == str(wt))['decision'] == 'removed'
+    assert next(r for r in rows if r['path'] == str(p.repo))['decision'] == 'keep'
+
+
+@pytest.mark.parametrize('rule,reason', [
+    ('unmerged', 'ancestor'), ('dirty', 'changes'), ('staged', 'changes'),
+    ('hidden', 'changes'), ('untracked', 'untracked'), ('locked', 'locked'),
+    ('keep', 'keep list'), ('cwd', 'cwd'), ('process', 'cwd'), ('probe', 'lsof'),
+    ('recent', 'idle'), ('created', 'idle'), ('unverified', 'unverified'),
+    ('running', 'active'), ('queued', 'active'), ('project', 'keep_if_command'), ('missing-command', 'keep_if_command'),
+    ('nested', 'worktree'),
+])
+def test_each_keep_rule(p, rule, reason, capsys):
+    wt = p.wt()
+    if rule == 'unmerged':
+        (wt / 'new').write_text('new')
+        p.git('add', '.', cwd=wt)
+        p.git('commit', '-qm', 'unmerged', cwd=wt)
+    elif rule in ('dirty', 'hidden', 'staged'):
+        if rule == 'hidden':
+            p.git('update-index', '--skip-worktree', 'tracked', cwd=wt)
+        (wt / 'tracked').write_text('edited')
+        if rule == 'staged':
+            p.git('add', 'tracked', cwd=wt)
+    elif rule == 'untracked':
+        (wt / 'unique').write_text('preserve')
+    elif rule == 'locked':
+        p.git('worktree', 'lock', str(wt))
+    elif rule == 'keep':
+        (p.repo / 'keep.txt').write_text('# protected\n' + str(wt) + '\n')
+        p.configure(prune=dict(keep_file='keep.txt'))
+    elif rule == 'cwd':
+        p.monkeypatch.chdir(wt)
+    elif rule == 'process':
+        p.lsof.stdout = 'p42\nn' + str(wt / 'child') + '\n'
+    elif rule == 'probe':
+        p.lsof.returncode = 1
+        p.lsof.stderr = 'denied'
+    elif rule == 'recent':
+        os.utime(wt / 'tracked', (p.clock[0], p.clock[0]))
+    elif rule == 'created':
+        p.clock[0] -= 11 * 3600
+        for path in (wt, wt / '.git', wt / '.gitignore', wt / 'tracked'):
+            os.utime(path, (p.clock[0] - 24 * 3600,) * 2)
+    elif rule in ('unverified', 'running', 'queued'):
+        p.task(wt, status=rule)
+    elif rule in ('project', 'missing-command'):
+        command = [sys.executable, '-c', 'raise SystemExit(1)'] if rule == 'project' else ['xq-no-such-command']
+        p.configure(prune=dict(keep_if_command=command))
+    elif rule == 'nested':
+        p.git('worktree', 'add', '-qb', 'xq/nested', str(wt / 'nested'), 'main')
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists()
+    assert reason in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('status,removed', [('merged', True), ('verified', False),
+                                         ('unverified', False), ('running', False)])
+def test_pressure_shortens_idle_only_for_merged_tasks(p, status, removed):
+    wt = p.wt()
+    p.clock[0] -= 11 * 3600
+    p.task(wt, status=status)
+    p.readings['repo_free_gb'] = 1
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists() is not removed
+    assert p.receipt()['pressure'] is True
+
+
+def test_ignored_scratch_and_successful_project_check_are_removable(p):
+    wt = p.wt('with space')
+    (wt / 'ignored').mkdir()
+    (wt / 'ignored/scratch').write_text('render')
+    p.configure(prune=dict(receipt_dir='receipts', keep_if_command=[
+        sys.executable, '-c', 'import pathlib,sys; assert pathlib.Path(sys.argv[1]).name == "with space"']))
+    assert p.cli('prune', '--execute') == 0
+    assert not wt.exists()
+    assert p.receipt()['execute'] is True
+
+
+def test_explicit_idle_override(p):
+    wt = p.wt()
+    p.clock[0] -= 11 * 3600
+    assert p.cli('prune', '--execute', '--min-idle-hours', '1') == 0
+    assert not wt.exists()
+
+
+@pytest.mark.parametrize('recover,enabled', [(True, True), (False, True), (True, False)])
+def test_preflight_prunes_once_and_rechecks_disk(p, recover, enabled, capsys):
+    wt = p.wt()
+    launch = p.wt('launch')
+    p.task(wt)
+    p.clock[0] -= 11 * 3600
+    p.configure(prune=dict(auto_on_pressure=enabled))
+    calls = []
+
+    def readings(root):
+        calls.append(root)
+        return dict(load=0, cpus=2, repo_free_gb=10 if recover and not wt.exists() else 1, temp_free_gb=10)
+
+    p.monkeypatch.setattr(p.xq.module_of('resource_readings'), 'resource_readings', readings)
+    if not recover:
+        (wt / 'unique').write_text('keep')
+    assert p.cli('preflight', '--executor', 'codex', '--worktree', str(launch)) == (0 if recover and enabled else 1)
+    assert wt.exists() is not (recover and enabled)
+    assert launch.exists()
+    out = capsys.readouterr().out
+    if enabled:
+        assert 'prune' in out and 'repo free' in out
+        assert p.receipt()['pressure'] is True
+    else:
+        assert not (p.repo / '.agents/review/prune').exists()
+
+
+@pytest.mark.parametrize('prune', [None, [], {'idle_hours': -1}, {'pressure_idle_hours': True},
+                                  {'idle_hours': float('inf')}, {'auto_on_pressure': 'true'},
+                                  {'keep_file': '../keep'}, {'receipt_dir': '/tmp/receipts'},
+                                  {'keep_if_command': []}])
+def test_invalid_prune_config_refuses(p, prune):
+    p.configure(prune=prune)
+    with pytest.raises(SystemExit, match='prune'):
+        p.cli('prune')
+
+
+@pytest.mark.parametrize('problem', ['missing-keep', 'symlink-keep', 'empty-probe', 'warning-probe', 'escaped-probe'])
+def test_uncertain_safety_evidence_keeps_worktree(p, problem):
+    wt = p.wt()
+    if problem.endswith('keep'):
+        p.configure(prune=dict(keep_file='keep.txt'))
+        if problem == 'symlink-keep':
+            (p.repo / 'keep.txt').symlink_to(p.repo / 'tracked')
+    elif problem == 'empty-probe':
+        p.lsof.stdout = ''
+    elif problem == 'escaped-probe':
+        p.lsof.stdout = 'p42\nn/path/escaped\\x0aname\n'
+    else:
+        p.lsof.stderr = 'WARNING: partial process listing'
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists()
+
+
+@pytest.mark.parametrize('pressure,status', [(False, 'merged'), (True, 'verified')])
+def test_young_worktree_without_pressure_eligibility_stays(p, pressure, status):
+    wt = p.wt()
+    p.task(wt, status=status)
+    p.clock[0] -= 11 * 3600
+    p.readings['temp_free_gb'] = 1 if pressure else 10
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists()
+
+
+def test_pressure_keeps_unmerged_head_and_worktree_younger_than_one_hour(p):
+    young = p.wt('young')
+    unmerged = p.wt('unmerged')
+    p.task(young, tid='young')
+    p.task(unmerged, tid='unmerged')
+    (unmerged / 'new').write_text('new')
+    p.git('add', '.', cwd=unmerged)
+    p.git('commit', '-qm', 'unique commit', cwd=unmerged)
+    p.clock[0] -= 12.5 * 3600
+    p.readings['repo_free_gb'] = 1
+    assert p.cli('prune', '--execute') == 0
+    assert young.exists() and unmerged.exists()
+
+
+def test_an_unverified_second_assignment_blocks_pressure_cleanup(p):
+    wt = p.wt()
+    p.task(wt, tid='merged')
+    p.task(wt, status='unverified', tid='pending')
+    p.readings['repo_free_gb'] = 1
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists()
+
+
+def test_project_command_cannot_dirty_tree_then_allow_removal(p):
+    wt = p.wt()
+    p.configure(prune=dict(keep_if_command=[sys.executable, '-c',
+        'import pathlib,sys; (pathlib.Path(sys.argv[1]) / "tracked").write_text("changed")']))
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists() and (wt / 'tracked').read_text() == 'changed'
+
+
+def test_git_remove_failure_is_receipted_without_force(p):
+    wt = p.wt()
+    real_run = p.xq.run
+
+    def refuse(argv, **kwargs):
+        if 'worktree' in argv and 'remove' in argv:
+            assert '--force' not in argv
+            return SimpleNamespace(returncode=1, stdout='', stderr='busy')
+        return real_run(argv, **kwargs)
+
+    p.monkeypatch.setattr(p.xq.module_of('run'), 'run', refuse)
+    assert p.cli('prune', '--execute') == 1
+    assert wt.exists()
+    assert next(r for r in p.receipt()['worktrees'] if r['path'] == str(wt))['decision'] == 'error'
+
+
+def test_receipt_failure_prevents_deletion(p):
+    wt = p.wt()
+
+    def no_receipt(*args, **kwargs):
+        raise OSError('disk full')
+
+    p.monkeypatch.setattr(p.xq.module_of('write_prune_receipt'), 'write_prune_receipt', no_receipt)
+    with pytest.raises(SystemExit, match='disk full'):
+        p.cli('prune', '--execute')
+    assert wt.exists()
+
+
+def test_preflight_protects_an_old_eligible_launch_worktree(p):
+    launch = p.wt()
+    p.task(launch)
+    p.configure(prune=dict(auto_on_pressure=True))
+    p.readings['repo_free_gb'] = 1
+    assert p.cli('preflight', '--executor', 'codex', '--worktree', str(launch)) == 1
+    assert launch.exists()

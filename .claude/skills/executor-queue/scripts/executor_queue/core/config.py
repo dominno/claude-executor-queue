@@ -67,6 +67,7 @@ def config(root):
         check_brief_config(data)
         check_history_config(data)
         check_admission_config(data)
+        check_prune_config(data)
         if any(key in data and data[key] not in modes for key, modes in CHECK_MODES.items()):
             raise ValueError()
         return data
@@ -82,7 +83,9 @@ def config(root):
              '[allowed values]}}, result_max_words/max_steps: positive integers, notes_require_file: true|false); '
              'scope_check: off|warn|enforce; stale_base: off|warn|refuse; ledger: repo-relative *.jsonl path; '
              'import_map: {}; max_swap_gb/min_free_mem_gb: finite nonnegative GiB; idle_block_every: duration '
-             'such as 30m or 1h; extra_checks: list of command strings; extra_checks_timeout: duration)'.format(
+             'such as 30m or 1h; extra_checks: list of command strings; extra_checks_timeout: duration; '
+             'prune: idle_hours/pressure_idle_hours finite nonnegative hours, auto_on_pressure boolean, '
+             'keep_file/receipt_dir repo-relative paths, keep_if_command command string or argv list)'.format(
                  '/'.join(LOCAL_EXECUTOR_LIMITS), IMPORT_MAP_SHAPE))
 
 
@@ -120,6 +123,24 @@ def check_history_config(data):
 
 def finite_nonnegative(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def check_prune_config(data):
+    value = data.get('prune', {})
+    if not isinstance(value, dict):
+        raise ValueError()
+    if any(key in value and not finite_nonnegative(value[key]) for key in ('idle_hours', 'pressure_idle_hours')):
+        raise ValueError()
+    if 'auto_on_pressure' in value and type(value['auto_on_pressure']) is not bool:
+        raise ValueError()
+    for key in ('keep_file', 'receipt_dir'):
+        if key in value and (not isinstance(value[key], str) or not value[key].strip() or
+                             not repo_relative(value[key]) or '.git' in Path(value[key]).parts):
+            raise ValueError()
+    command = value.get('keep_if_command')
+    if 'keep_if_command' in value and not ((isinstance(command, str) and command.strip()) or
+                                          (nonempty_strings(command) and command)):
+        raise ValueError()
 
 
 def check_admission_config(data):
