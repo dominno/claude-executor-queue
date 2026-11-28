@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v3.9 — 3.9.1 — 2026-11-29
 
 ### Fixed
 - `prune` measures idle time from worktree creation and tracked, untracked and ignored work-file mtimes.
