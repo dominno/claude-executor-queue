@@ -77,19 +77,19 @@ def inside_prune_tree(path, tree):
 
 
 def prune_activity(checkout):
-    """Birthtime where available, ctime conservatively elsewhere; include ignored files, never follow links."""
+    """Creation plus work-file mtimes; Git metadata and ignored files are not work activity."""
+    stamp = checkout.stat()
     gitdir = Path(runner.worktree_git(checkout, 'rev-parse', '--absolute-git-dir').strip())
-    stamps = [path.stat() for path in (checkout, gitdir)]
-    created = max(getattr(st, 'st_birthtime', st.st_ctime) for st in stamps)
-    latest = max(st.st_mtime for st in stamps)
-
-    def unreadable(exc):
-        raise exc
-
-    for tree in (checkout, gitdir):
-        for directory, folders, files in os.walk(str(tree), followlinks=False, onerror=unreadable):
-            for name in folders + files:
-                latest = max(latest, (Path(directory) / name).lstat().st_mtime)
+    # Keep the registration's birthtime as a creation guard even if checkout times are backdated.
+    # Its ctime is not a creation fallback: an index replacement changes that too.
+    created = max(getattr(stamp, 'st_birthtime', stamp.st_ctime), getattr(gitdir.stat(), 'st_birthtime', 0))
+    latest = created
+    # Git supplies NUL-separated work paths, respecting all standard ignore sources.
+    # Do not count directory mtimes (ignored output changes them) or follow symlinks.
+    files = runner.worktree_git(checkout, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
+    for name in files.split('\0'):
+        if name:
+            latest = max(latest, (checkout / name).lstat().st_mtime)
     return created, latest
 
 

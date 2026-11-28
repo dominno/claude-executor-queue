@@ -165,6 +165,77 @@ def test_pressure_shortens_idle_only_for_merged_tasks(p, status, removed):
     assert p.receipt()['pressure'] is True
 
 
+@pytest.mark.parametrize('pressure', [False, True])
+@pytest.mark.parametrize('metadata', ['index', 'HEAD', 'logs/HEAD', 'refs/heads/scratch', '.git', 'directory'])
+def test_recent_git_metadata_does_not_reset_idle(p, pressure, metadata):
+    wt = p.wt()
+    p.task(wt)
+    if pressure:
+        p.clock[0] -= 11 * 3600
+        p.readings['repo_free_gb'] = 1
+    gitdir = Path(p.git('rev-parse', '--absolute-git-dir', cwd=wt))
+    index = gitdir / 'index'
+    before = index.read_bytes()
+    # A clean status really refreshes the index after an older work-file timestamp.
+    old = p.clock[0] - 24 * 3600
+    os.utime(wt / 'tracked', (old, old))
+    assert p.git('status', '--porcelain', cwd=wt) == ''
+    assert index.read_bytes() != before
+    if metadata == '.git':
+        path = wt / '.git'
+    elif metadata == 'directory':
+        path = gitdir
+    else:
+        path = gitdir / metadata
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(p.base + '\n')
+    os.utime(path, (p.clock[0], p.clock[0]))
+    assert p.cli('prune', '--execute') == 0
+    assert not wt.exists()
+    assert p.receipt()['pressure'] is pressure
+    assert next(r for r in p.receipt()['worktrees'] if r['path'] == str(wt))['decision'] == 'removed'
+
+
+@pytest.mark.parametrize('pressure', [False, True])
+@pytest.mark.parametrize('name', ['tracked', 'new file\nwith newline'])
+def test_recent_work_file_keeps_idle_worktree(p, pressure, name, capsys):
+    wt = p.wt()
+    p.task(wt)
+    if pressure:
+        p.clock[0] -= 11 * 3600
+        p.readings['repo_free_gb'] = 1
+    path = wt / name
+    if name != 'tracked':
+        path.write_text('unique work')
+    recent = p.clock[0] - 0.5 * 3600
+    os.utime(path, (recent, recent))
+    assert p.cli('prune', '--execute') == 0
+    assert wt.exists()
+    assert 'creation or modification is below' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('pressure', [False, True])
+@pytest.mark.parametrize('ignore_source', ['gitignore', 'exclude'])
+def test_recent_ignored_files_and_directory_mtimes_do_not_reset_idle(p, pressure, ignore_source):
+    wt = p.wt()
+    p.task(wt)
+    if pressure:
+        p.clock[0] -= 11 * 3600
+        p.readings['repo_free_gb'] = 1
+    name = 'ignored' if ignore_source == 'gitignore' else 'local-scratch'
+    if ignore_source == 'exclude':
+        (p.repo / '.git/info/exclude').write_text(name + '/\n')
+    directory = wt / name
+    directory.mkdir()
+    scratch = directory / 'scratch'
+    scratch.write_text('generated output')
+    for path in (wt, directory, scratch):
+        os.utime(path, (p.clock[0], p.clock[0]))
+    assert p.cli('prune', '--execute') == 0
+    assert not wt.exists()
+
+
 def test_ignored_scratch_and_successful_project_check_are_removable(p):
     wt = p.wt('with space')
     (wt / 'ignored').mkdir()
