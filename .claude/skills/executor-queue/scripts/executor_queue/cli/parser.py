@@ -109,8 +109,10 @@ def add_setup_commands(command, task_id):
     s.add_argument('--note', help='free-text note')
     s.add_argument('--follows', help='earlier attempt (same executor and worktree) this one fixes; the sensitive-path '
                                      'review then also covers its commits')
-    s.add_argument('--job', help='Codex companion job id (requires --worktree)')
+    s.add_argument('--job', help='Codex companion job id (requires --worktree), or external read-only run id')
     s.add_argument('--worktree', help='absolute Codex worktree; its HEAD is recorded as the assignment base')
+    s.add_argument('--read-only', action='store_true', help='record an output-only run without a worktree or '
+                   'commit; verify records the checker and evidence without delivery checks')
     s.add_argument('--model', help='model passed to the executor (recorded, not enforced)')
     s.add_argument('--effort', help='reasoning effort passed to the executor (recorded, not enforced)')
     s.add_argument('--queued', action='store_true', help='record backlog only; promote with a later assign')
@@ -139,7 +141,7 @@ def add_record_commands(command, task_id, force):
     s.add_argument('--status', required=True, choices=('done', 'failed', 'blocked'), help='actual outcome')
     s.add_argument('--summary', help='actual result summary (max 2000 characters)')
     s.add_argument('--head', help='reviewed Codex commit for forced reconciliation')
-    s = command('verify', 'record a reader verdict on finished work', cmd_verify)
+    s = command('verify', 'record a reader verdict on finished work (read-only runs need no head)', cmd_verify)
     s.add_argument('--id', required=True, help=task_id)
     s.add_argument('--force', action='store_true', help=force)
     s.add_argument('--by', required=True, help='reader who checked the work (not an executor name)')

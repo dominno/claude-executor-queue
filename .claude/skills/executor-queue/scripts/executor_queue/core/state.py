@@ -94,7 +94,7 @@ def stale(t, hours):
 def is_open_task(task):
     return not task.get('closed') and not task.get('imported') and (
         task.get('status') in ('running', 'queued') or task.get('verdict') != 'pass' or
-        (task.get('executor') in INTEGRATING_EXECUTORS and not task.get('merged')))
+        (task.get('executor') in INTEGRATING_EXECUTORS and not task.get('read_only') and not task.get('merged')))
 
 
 def occupies_slot(task):
@@ -189,6 +189,8 @@ def status_record(task, stale_hours, details=False):
         'observation': status_observation(task),
     }
     record.update(lifecycle_fields(task))
+    if task.get('read_only'):
+        record['read_only'] = True
     if task.get('imported'):
         # Additive: history imported by xq.py import (never an executor slot, never verified).
         record['imported'] = True

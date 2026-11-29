@@ -25,6 +25,54 @@ checkout. It reads the marketplace cache for older profiles without an installed
 
 Installation or authentication is a user action; do not change shell profiles or install with elevated rights.
 
+## Read-only runs
+
+Use `assign --read-only` for a local console or backend run whose delivery is checked output, such as JSON
+validated against a schema. Run Codex without `--write` in a fresh scratch input directory; no Git worktree or
+commit is required for the run. The flag records that contract; xq does not launch or sandbox the executor,
+run the validator, or establish that a job actually ran without write access.
+
+Keep the ledger and brief in the owning repository. Set `XQ_ROOT` to that repository's absolute path so these
+commands also work from the scratch directory. Preflight without `--worktree` immediately before launch;
+it counts running read-only tasks against the same Codex limit as write tasks and does not reserve a slot.
+
+```sh
+export XQ_ROOT="/absolute/path/to/owning-repository"
+python3 "$xq" preflight --executor codex
+# On exit 0, launch the authorized read-only console/backend job in its scratch directory.
+python3 "$xq" assign --id json-check --executor codex --read-only \
+  --brief .agents/briefs/json-check.md
+# Once the process has actually returned its output:
+python3 "$xq" finish --id json-check --status done --summary 'Returned JSON output'
+# Run your deterministic schema validator; record pass only after it succeeds.
+python3 "$xq" verify --id json-check --by schema-validator --verdict pass \
+  --evidence 'schema-validator v1: result.json passed the expected schema'
+```
+
+Assignment refuses `--read-only` with `--worktree`, even with `--force`. An optional `--job <external-run-id>`
+records a console/backend run ID without a worktree; it refuses an ID previously assigned to a write task
+for that executor, including a finished or superseded attempt. This ID is metadata, not a worktree companion
+registration: reconcile console/backend completion with `finish`, rather than `poll`. Do not use the flag to
+relabel a write run. For queued read-only work, repeat `--read-only` when promoting with `assign`.
+
+Verification records the named checker and its actual evidence. It skips every delivery, Git head, worktree,
+sensitive-path and declared-scope check, and records no `head` or `verified_head`. Delivery-only verification
+flags (`--head`, `--ack-sensitive`, `--accept-scope`) are unused; omit them. With `XQ_ROOT` set, verification
+invokes no Git commands at all; it also skips refreshing Git exclusions already installed by assignment.
+Without `XQ_ROOT`, normal repository discovery still queries Git. Assignment and finish retain normal ledger
+bookkeeping in the owning repository.
+
+A pass normally requires `finish --status done`; forced reconciliation keeps its usual state rules, including
+an early forced verdict being audit-only. `--by` and `--evidence` must be nonempty, and `--by` cannot be an
+executor name (case-insensitive), even with `--force`. A deterministic validator name is a valid checker.
+If output fails validation, record `--verdict fixes` or `reject` with the actual failures; use `finish` with
+`failed` or `blocked` when the run itself fails or cannot proceed.
+
+A verified read-only pass is finished: the Stop hook is quiet unless other work needs attention, and the run
+leaves `status --open`. `merge` always refuses it, including with `--force`, because there is nothing to merge.
+`status --json` includes `read_only: true` for these attempts. Ordinary write tasks retain their worktree,
+commit, sensitive-path, scope and verified-head integration checks.
+
 ## Tasks
 
 Codex handles implementation/tests in an isolated worktree; agy handles read-only reviews of explicitly named,
