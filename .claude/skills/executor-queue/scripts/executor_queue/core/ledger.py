@@ -108,7 +108,7 @@ def append_checked(root, rows, stamp, *, dependencies=None):
 
 
 @contextmanager
-def ledger_lock(root):
+def ledger_lock(root, *, exclude=True):
     """Lock the entire read/check/append transaction, not just a single write."""
     key = str(root.resolve())
     owner = (os.getpid(), get_ident())
@@ -118,7 +118,8 @@ def ledger_lock(root):
     path = lock_path(root)
     safe_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    exclude_private(root)
+    if exclude:
+        exclude_private(root)
     with paths.safe_open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND) as fh:
         if util.WINDOWS:
             import msvcrt
@@ -150,12 +151,20 @@ def ledger_lock(root):
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def ledger_mutation(command):
+def ledger_mutation(command=None, *, git_free_read_only=False):
     """Resolve the repository once and keep command checks and writes together."""
+    if command is None:
+        return lambda fn: ledger_mutation(fn, git_free_read_only=git_free_read_only)
+
     @wraps(command)
     def mutate(a):
         root = repo_root()
-        with ledger_lock(root):
+        # Assign already excluded this run's ledger/lock. Output verification needs neither a
+        # Git checkout nor refreshed Git exclusions (XQ_ROOT also avoids Git root discovery).
+        output_only = git_free_read_only and state(root).get(a.id, {}).get('read_only')
+        with ledger_lock(root, exclude=not output_only):
+            if output_only and not state(root).get(a.id, {}).get('read_only'):
+                exclude_private(root)  # A reassignment while waiting must retain normal checks.
             return command(a, root)
 
     return mutate

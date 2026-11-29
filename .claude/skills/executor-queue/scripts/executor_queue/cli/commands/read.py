@@ -216,9 +216,11 @@ def hook_next_steps(unverified, old, tasks):
     helper = shlex.quote(helper) if any(ch.isspace() for ch in helper) else helper
     steps = ['Next: python3 {} status --open'.format(helper)]
     if unverified:
-        pinned = any(t['id'] == unverified[0] and adapter_for(t.get('executor')).worktree_delivery for t in tasks)
+        task = next(t for t in tasks if t['id'] == unverified[0])
+        pinned = adapter_for(task.get('executor')).worktree_delivery
+        head_hint = '' if task.get('read_only') else ' --head <sha>' if pinned else ' [--head <sha> for Codex]'
         steps.append('verify: xq.py verify --id {} --by <reader> --verdict pass|fixes|reject --evidence ...{}'.format(
-            unverified[0], ' --head <sha>' if pinned else ' [--head <sha> for Codex]'))
+            unverified[0], head_hint))
     if old:
         steps.append('stale: xq.py poll --id {}'.format(old[0]))
     steps.append('ask the user before launching queued work; never create work to silence this hook.')

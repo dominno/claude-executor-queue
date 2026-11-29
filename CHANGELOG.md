@@ -1,5 +1,16 @@
 # Changelog
 
+## v3.11 — 3.11.0 — 2026-11-29
+
+### Added
+- `assign --read-only` records output-only executor runs without a worktree or commit. Finish records their
+  result without inspecting a delivery; verification records an independent reader or deterministic checker
+  and nonempty evidence, skipping delivery, head, sensitive-path and scope checks. With `XQ_ROOT` set,
+  read-only verification invokes no Git commands, including ledger exclusion bookkeeping. Verified passes
+  leave `status --open` and clear the Stop hook's unverified warning; merge is refused even with `--force`.
+  Running read-only runs still count toward preflight limits. Assignment refuses `--worktree` and job IDs
+  already recorded for write tasks. Normal write-task checks are unchanged.
+
 ## v3.10 — 3.10.1 — 2026-11-29
 
 ### Fixed

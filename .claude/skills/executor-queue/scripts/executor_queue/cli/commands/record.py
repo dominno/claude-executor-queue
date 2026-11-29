@@ -24,7 +24,8 @@ from ...port.runner import worktree_git
 def cmd_finish(a, root):
     task = require_task(root, a, ('running', 'queued'), 'finish', closed_running=True)
     event = dict(event='finish', id=a.id, status=a.status, summary=(a.summary or '')[:2000], force=a.force)
-    worktree_done = adapter_for(task.get('executor')).worktree_delivery and a.status == 'done'
+    worktree_done = (not task.get('read_only') and adapter_for(task.get('executor')).worktree_delivery and
+                     a.status == 'done')
     if worktree_done and task.get('status') == 'queued' and not a.force:
         fail('a Codex task that never launched cannot be done; close --id {} --reason dropped'.format(a.id))
     if a.head and (not worktree_done or not a.force):
@@ -50,12 +51,14 @@ def check_verify_request(a, t):
     reader, evidence = a.by.strip(), a.evidence.strip()
     if not reader or not evidence:
         fail('--by and --evidence must be nonempty')
-    if reader.casefold() in EXECUTORS and not a.force:
+    if reader.casefold() in EXECUTORS and (t.get('read_only') or not a.force):
         fail('--by must name a different reader, not an executor name')
     status = t.get('status')
     if a.verdict == 'pass' and status != 'done' and not a.force:
         fail('{} is {}; a pass verdict needs a done task; record reject/fixes or use --force for reconciliation'
              .format(a.id, status))
+    if t.get('read_only'):
+        return reader, evidence
     if a.ack_sensitive and (a.verdict != 'pass' or t.get('executor') not in INTEGRATING_EXECUTORS):
         fail(ACK_SENSITIVE_UNUSED.format(a.id))
     if a.accept_scope is not None and (a.verdict != 'pass' or not a.accept_scope.strip()):
@@ -79,11 +82,15 @@ def replaced_delivery(root, t, a, adapter, head, delivery):
     return recorded_head
 
 
-@ledger_mutation
+@ledger_mutation(git_free_read_only=True)
 def cmd_verify(a, root):
     t = require_task(root, a, ('done', 'failed', 'blocked'), 'verify')
     reader, evidence = check_verify_request(a, t)
     event = dict(event='verify', id=a.id, by=reader, verdict=a.verdict, evidence=evidence[:8000], force=a.force)
+    if t.get('read_only'):
+        # Output is checked by the named reader/checker; there is no Git delivery to inspect or pin.
+        append(root, event)
+        return 0
     if a.verdict != 'pass':
         # A rejection retires work; it never inspects (or requires) the worktree.
         head = resolve_commit(root, a.head) if a.head else t.get('head')
@@ -128,6 +135,8 @@ def cmd_verify(a, root):
 @ledger_mutation
 def cmd_merge(a, root):
     t = require_task(root, a, ('done',), 'merge')
+    if t.get('read_only'):
+        fail('{} is read-only; nothing to merge'.format(a.id))
     if not a.force and t.get('merged'):
         fail(a.id + ' is already merged; use --force to reconcile')
     if not a.force and t.get('verdict') != 'pass':

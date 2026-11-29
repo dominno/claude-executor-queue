@@ -185,6 +185,8 @@ def assign_brief(a, root):
 def assign_event(a, brief, worktree, base, primary, review_base):
     event = dict(event='assign', id=a.id, executor=a.executor, brief=str(brief.resolve()),
                  note=a.note or '', job=a.job, worktree=worktree, queued=a.queued, force=a.force)
+    if getattr(a, 'read_only', False):
+        event['read_only'] = True
     for option in ('model', 'effort'):
         if getattr(a, option, None) is not None:
             event[option] = getattr(a, option)
@@ -208,13 +210,20 @@ def cmd_assign(a, root):
     rows = ledger.events(root)
     known = ledger.state(root, rows=rows)
     previous = check_assign_id(a, rows, known)
+    read_only = getattr(a, 'read_only', False)
+    if read_only and a.worktree is not None:
+        fail('--read-only cannot be combined with --worktree')
+    if read_only and a.job and any(row.get('event') == 'assign' and row.get('job') == a.job and
+                                  row.get('executor') == a.executor and not row.get('read_only') for row in rows):
+        fail('--read-only --job points at a write task; record the actual read-only run instead')
     ran_before_promote = adapter.check_assign_artifacts(root, a, previous)
     # An explicitly retired (closed) attempt may be reassigned without a verdict.
     if (previous.get('status') in ('done', 'failed', 'blocked') and not previous.get('closed') and
             not previous.get('verdict') and not a.force):
         fail(a.id + ' is finished but unverified; verify it or use --force to start a new attempt')
-    adapter.check_assign_launch(a)
-    if a.job and not a.worktree:
+    if not read_only:
+        adapter.check_assign_launch(a)
+    if a.job and not a.worktree and not read_only:
         fail('--job requires --worktree')
     if a.job and a.queued:
         fail('--queued cannot be combined with --job')
