@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.10 — 3.10.1 — 2026-11-29
+
+### Fixed
+- Worktree verification classifies absent tracked skip-worktree paths as sparse exclusions before applying
+  the status listing limit. Large sparse checkouts no longer exhaust the change budget or hide real modified,
+  deleted, staged or untracked paths. Present skip-worktree paths and assume-unchanged changes remain
+  index-hidden; full checkouts and sparse checkouts with too many real changes still report truncation.
+
 ## v3.10 — 3.10.0 — 2026-11-29
 
 ### Added

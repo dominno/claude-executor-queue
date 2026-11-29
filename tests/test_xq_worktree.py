@@ -138,6 +138,84 @@ def test_verify_scan_does_not_report_sparse_files_as_deleted(w):
     assert 'media/large.bin' in scan['sparse']
 
 
+def sparse_scan_worktree(w):
+    # Sort exclusions before the real changes so an early status cap would lose them.
+    excluded = w.repo / 'aaa-excluded'
+    excluded.mkdir()
+    for number in range(12):
+        (excluded / '{}.txt'.format(number)).write_text('excluded\n', encoding='utf-8')
+    w.git('add', 'aaa-excluded')
+    w.git('commit', '-qm', 'many exclusions')
+    w.configure(worktree={'sparse_base': ['src']})
+    assert w.cli() == 0
+    return {line[2:] for line in w.git('ls-files', '-v', cwd=w.wt).splitlines()
+            if line.startswith('S ')}
+
+
+def small_scan_limit(w, monkeypatch, limit):
+    monkeypatch.setattr(w.xq.module_of('WORKTREE_SCAN_LIMIT'), 'WORKTREE_SCAN_LIMIT', limit)
+    # The original status helper captures the constant in its default argument.
+    status = w.xq.worktree_status
+    monkeypatch.setattr(status, '__defaults__', (limit,) + status.__defaults__[1:])
+
+
+def test_sparse_scan_exclusions_do_not_consume_limit(w, monkeypatch, capsys):
+    excluded = sparse_scan_worktree(w)
+    limit = 4
+    assert len(excluded) > limit
+    small_scan_limit(w, monkeypatch, limit)
+    (w.wt / 'src/app.py').write_text('modified\n', encoding='utf-8')
+    (w.wt / 'src/nested/old.py').unlink()
+    (w.wt / 'src/staged.py').write_text('staged\n', encoding='utf-8')
+    w.git('add', 'src/staged.py', cwd=w.wt)
+    (w.wt / 'aaa-excluded').mkdir()
+    (w.wt / 'aaa-excluded/untracked.txt').write_text('untracked\n', encoding='utf-8')
+    task = {'id': 'task', 'worktree': str(w.wt)}
+    capsys.readouterr()
+
+    scan = w.xq.worktree_scan(w.repo, task, context='verify')
+    assert set(scan['modified']) == {'src/app.py', 'src/nested/old.py', 'src/staged.py'}
+    assert scan['untracked'] == ['aaa-excluded/untracked.txt']
+    assert scan['hidden'] == []
+    assert set(scan['sparse']) == excluded
+    assert scan['truncated'] is False
+    w.xq.worktree_sensitive(w.repo, task, scan, None)
+    assert 'status listing stopped' not in capsys.readouterr().err
+
+
+def test_full_scan_over_limit_still_reports_truncation(w, monkeypatch, capsys):
+    assert w.cli('--full') == 0
+    small_scan_limit(w, monkeypatch, 2)
+    (w.wt / 'src/app.py').write_text('modified\n', encoding='utf-8')
+    (w.wt / 'src/nested/old.py').unlink()
+    (w.wt / 'untracked.txt').write_text('untracked\n', encoding='utf-8')
+    task = {'id': 'task', 'worktree': str(w.wt)}
+    capsys.readouterr()
+
+    scan = w.xq.worktree_scan(w.repo, task, context='verify')
+    assert len(scan['modified']) + len(scan['hidden']) + len(scan['untracked']) == 2
+    assert scan['truncated'] is True
+    w.xq.worktree_sensitive(w.repo, task, scan, None)
+    assert 'status listing stopped after 2 entries' in capsys.readouterr().err
+
+
+def test_sparse_scan_keeps_present_skip_worktree_and_assume_unchanged_paths(w, monkeypatch):
+    excluded = sparse_scan_worktree(w)
+    small_scan_limit(w, monkeypatch, 3)
+    (w.wt / 'media').mkdir()
+    (w.wt / 'media/large.bin').write_text('materialized edit\n', encoding='utf-8')
+    w.git('update-index', '--assume-unchanged', 'src/app.py', 'src/nested/old.py', cwd=w.wt)
+    w.git('-c', 'core.sparseCheckout=false', 'update-index', '--skip-worktree', 'media/large.bin', cwd=w.wt)
+    (w.wt / 'src/app.py').write_text('hidden edit\n', encoding='utf-8')
+    (w.wt / 'src/nested/old.py').unlink()
+
+    scan = w.xq.worktree_scan(w.repo, {'id': 'task', 'worktree': str(w.wt)}, context='verify')
+    assert set(scan['hidden']) == {'media/large.bin', 'src/app.py', 'src/nested/old.py'}
+    assert set(scan['sparse']) == excluded - {'media/large.bin'}
+    assert scan['modified'] == []
+    assert scan['truncated'] is False
+
+
 def test_configured_location_branch_prefix_and_main(w):
     w.git('checkout', '-qb', 'develop')
     (w.repo / 'README.md').write_text('develop', encoding='utf-8')

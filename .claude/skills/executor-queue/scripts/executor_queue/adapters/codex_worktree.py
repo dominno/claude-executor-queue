@@ -139,7 +139,7 @@ def worktree_status(checkout, limit=WORKTREE_SCAN_LIMIT, index=None, config=()):
 
     -z keeps executor-chosen names unquoted (a quoted ".github/..." would hide the directory), and
     -uall lists files inside untracked directories instead of collapsing them. deleted is the set of
-    tracked paths missing from the worktree.
+    tracked paths missing from the worktree. With limit=None, return all paths for classification before capping.
     """
     fields = worktree_git(checkout, 'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all',
                           '--ignore-submodules=none', index=index, config=config,
@@ -161,16 +161,18 @@ def worktree_status(checkout, limit=WORKTREE_SCAN_LIMIT, index=None, config=()):
                     deleted.add(parts[-1])
             if field[0] == '2':
                 position += 1  # The rename source follows as its own field.
+    if limit is None:
+        return head, tracked, untracked, False, deleted
     truncated = len(tracked) + len(untracked) > limit
     return head, tracked[:limit], untracked[:max(0, limit - len(tracked))], truncated, deleted
 
 
-def ls_files_stream(checkout, args, keep, limit=WORKTREE_SCAN_LIMIT, index=None):
+def ls_files_stream(checkout, args, keep, limit=WORKTREE_SCAN_LIMIT, index=None, config=()):
     """Stream NUL-separated `git ls-files -z <args>` in a worktree; keep(entry) returns the item to collect or None.
 
     Bounded by the collected items (not the entries read): (items, truncated), or (None, False) on failure.
     """
-    argv = ['git', *WORKTREE_GIT_CONFIG, 'ls-files', '-z', *args]
+    argv = ['git', *WORKTREE_GIT_CONFIG, *config, 'ls-files', '-z', *args]
     try:
         process = open_process(argv, cwd=checkout, env=worktree_env(index))
     except OSError:
@@ -231,7 +233,10 @@ def index_flags(checkout, paths):
         found = index_hidden_entry(entry)
         return found if found and found[0] in wanted else None
 
-    items, _ = ls_files_stream(checkout, ['-v'], keep, limit=len(wanted))
+    # Sparse-checkout normally clears S in memory for present paths, hiding their original flags even in
+    # ls-files output. Read the flags as stored so a materialized sparse path keeps its index-hidden label.
+    items, _ = ls_files_stream(checkout, ['-v'], keep, limit=len(wanted),
+                               config=('-c', 'core.sparseCheckout=false'))
     return None if items is None else dict(items)
 
 
@@ -304,7 +309,20 @@ def worktree_sensitive(root, task, scan, brief):
     return hits
 
 
-def sparse_absent(checkout, path):
+def sparse_absent(checkout, path, directories=None):
+    """An absent path, caching ancestor checks so missing sparse directories need no per-file stat calls.
+
+    Existing directories still require checking each path: excluded files can be materialized there, as can
+    untracked files. Errors other than missing paths conservatively keep the path in the change listing.
+    """
+    if directories is not None:
+        parts = path.split('/')[:-1]
+        for position in range(1, len(parts) + 1):
+            directory = '/'.join(parts[:position])
+            if directory not in directories:
+                directories[directory] = sparse_absent(checkout, directory)
+            if directories[directory]:
+                return True
     try:
         os.lstat(os.path.join(str(checkout), path))
     except FileNotFoundError:
@@ -324,15 +342,23 @@ def worktree_scan(root, task, context='finish'):
     same_repository(root, checkout)
     config = worktree_filter_overrides(checkout)
     with scratch_index(checkout) as index:
-        head, tracked, untracked, truncated, deleted = worktree_status(checkout, index=index, config=config)
+        head, tracked, untracked, _, deleted = worktree_status(checkout, limit=None, index=index, config=config)
     flags = index_flags(checkout, tracked)
     if flags is None:
         print('WARN {}: cannot list index flags in {}; inspect git -C {} ls-files -v'.format(
             task.get('id') or '-', display_name(checkout), shlex.quote(checkout)), file=sys.stderr)
         flags = {}
+    directories = {}
     sparse = [path for path in tracked
-              if path in deleted and flags.get(path) == 'S' and sparse_absent(checkout, path)]
-    hidden = [path for path in tracked if path in flags and path not in sparse]
+              if path in deleted and flags.get(path) == 'S' and sparse_absent(checkout, path, directories)]
+    # Sparse exclusions are bookkeeping, not changes: cap only after classifying them, including when they
+    # sort before real edits. Status already parses the full Git output even when its returned list is capped.
+    sparse_paths = set(sparse)
+    tracked = [path for path in tracked if path not in sparse_paths]
+    truncated = len(tracked) + len(untracked) > WORKTREE_SCAN_LIMIT
+    untracked = untracked[:max(0, WORKTREE_SCAN_LIMIT - len(tracked))]
+    tracked = tracked[:WORKTREE_SCAN_LIMIT]
+    hidden = [path for path in tracked if path in flags]
     modified = [path for path in tracked if path not in flags]
     # A file staged in the worktree index but not in HEAD is uncommitted work, not an untracked leftover
     # (the worktree index is only trusted here to add dirt, never to hide it).
