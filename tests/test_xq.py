@@ -2712,6 +2712,105 @@ def test_cloud_collect_ignores_closed_assignments(q, has_closed_report):
     assert states['b']['status'] == 'done'
 
 
+@pytest.fixture
+def consumer_cloud_batch(q):
+    """Incident-shaped envelope: 20 reports, 18 distinct done heads, two blocked."""
+    ids = ['c' + str(n) for n in range(447, 467)]
+    branch = 'claude/cloud-batch-26'
+    (q.repo / q.brief).write_text(''.join('## ' + tid + '\nTask.\n' for tid in ids))
+    q.git('add', q.brief)
+    q.git('commit', '-m', 'fixture batch 26 brief')
+    q.git('push', 'origin', 'main')
+    base = q.git('rev-parse', 'HEAD')
+    assert q.envelope(*ids, **{'--branch': branch}) == 0
+    q.git('checkout', '-b', branch, base)
+    folder = q.repo / '.agents/cloud-status'
+    folder.mkdir(parents=True)
+    reports = {}
+    # A blocked attempt reverted its implementation; its report points at base.
+    (q.repo / 'attempt').write_text('abandoned change')
+    q.git('add', 'attempt')
+    q.git('commit', '-m', 'attempt c465')
+    q.git('revert', '--no-edit', 'HEAD')
+    assert q.git('diff', base, 'HEAD') == ''
+    for tid in [ids[-2], *ids[:-2], ids[-1]]:
+        blocked = tid in ids[-2:]
+        if not blocked:
+            (q.repo / ('impl-' + tid)).write_text(tid)
+            q.git('add', 'impl-' + tid)
+            q.git('commit', '-m', 'implement ' + tid + (' c448' if tid == 'c447' else ''))
+        head = base if tid == ids[-2] else q.git('rev-parse', 'HEAD')
+        data = q.report(tid, status='blocked' if blocked else 'done', head=head,
+                        base=base, branch=branch, notes={'session': 'batch 26'})
+        reports[tid] = data
+        (folder / (tid + '.json')).write_text(json.dumps(data))
+        q.git('add', '.agents/cloud-status')
+        q.git('commit', '-m', 'report ' + tid)
+    return SimpleNamespace(q=q, ids=ids, branch=branch, base=base, reports=reports, folder=folder)
+
+
+@pytest.mark.parametrize('defect', [None, 'missing-head', 'duplicate-head', 'minimal-fields'])
+def test_cloud_collect_consumer_batch_imports_or_explains_every_task(consumer_cloud_batch, capsys, defect):
+    batch = consumer_cloud_batch
+    q = batch.q
+    if defect:
+        tid = 'c465' if defect != 'duplicate-head' else 'c448'
+        data = batch.reports[tid]
+        if defect == 'missing-head':
+            del data['head']
+        elif defect == 'duplicate-head':
+            # The message names both IDs, so the distinct-head guard is decisive.
+            data['head'] = batch.reports['c447']['head']
+        else:
+            data = {key: data[key] for key in ('task', 'status', 'summary', 'tests', 'notes')}
+        (batch.folder / (tid + '.json')).write_text(json.dumps(data))
+        q.git('add', '.agents/cloud-status')
+        q.git('commit', '-m', 'fixture report defect')
+    q.git('push', 'origin', batch.branch)
+    q.git('checkout', 'main')
+    before = q.xq.events(q.repo)
+    capsys.readouterr()
+    assert q.cli('cloud-collect', '--branch', batch.branch) == int(bool(defect))
+    output = capsys.readouterr().out
+    states = q.xq.state(q.repo)
+    if defect:
+        assert q.xq.events(q.repo) == before
+        cause = 'done heads must be distinct' if defect == 'duplicate-head' else 'missing head'
+        for tid in batch.ids:
+            lines = [line for line in output.splitlines() if line.startswith('PROBLEM ' + tid + ': ')]
+            assert len(lines) == 1 and cause in lines[0], output
+            assert states[tid]['status'] == 'running'
+    else:
+        assert 'cloud progress: blocked 2, done 18' in output
+        assert 'PROBLEM' not in output
+        for tid, data in batch.reports.items():
+            assert states[tid]['status'] == data['status']
+            assert states[tid]['head'] == data['head']
+            assert states[tid]['report_sha256'] == q.xq.report_hash(data)
+            assert 'notes' not in states[tid]['report']
+        assert states['c465']['head'] == batch.base
+        before = q.xq.events(q.repo)
+        assert q.cli('cloud-collect', '--branch', batch.branch) == 0
+        assert q.xq.events(q.repo) == before
+
+
+@pytest.mark.parametrize('defect', ['missing-report', 'foreign-report'])
+def test_cloud_collect_explains_missing_and_global_batch_refusals(q, capsys, defect):
+    q.envelope('a', 'b')
+    reports = {'a': q.report()}
+    if defect == 'foreign-report':
+        reports.update(b=q.report('b'), foreign=q.report('foreign'))
+    q.publish(reports)
+    before = q.xq.events(q.repo)
+    capsys.readouterr()
+    assert q.collect() == 1
+    output = capsys.readouterr().out
+    cause = 'MISSING b' if defect == 'missing-report' else 'PROBLEM foreign: status file but no assign in the ledger'
+    for tid in ('a', 'b'):
+        assert 'PROBLEM {}: batch not collected: {}'.format(tid, cause) in output
+    assert q.xq.events(q.repo) == before
+
+
 def test_cloud_report_invalid_unicode_does_not_block_another_batch(q, capsys):
     q.envelope('a', **{'--branch': 'claude/test'})
     q.xq.append(q.repo, dict(event='assign', id='b', executor='cloud', brief=q.brief,

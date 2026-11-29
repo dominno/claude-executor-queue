@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.9 — 3.9.2 — 2026-11-29
+
+### Fixed
+- `cloud-collect` prints `PROBLEM <id>: <reason>` for every running task withheld by a rejected batch,
+  including valid siblings, with the actual report or batch validation errors. Existing `MISSING`/`CHANGED`
+  diagnostics remain. Batch imports stay atomic; valid mixed done/blocked batches, including blocked heads
+  equal to the pinned base, collect normally without weakening report or delivery checks.
+
 ## v3.9 — 3.9.1 — 2026-11-29
 
 ### Fixed
