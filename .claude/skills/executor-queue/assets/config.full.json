@@ -8,6 +8,11 @@
   "min_free_gb": 5,
   "max_load_per_cpu": 1.0,
   "main": "main",
+  "worktree": {
+    "dir": "../example-worktrees",
+    "branch_prefix": "codex/",
+    "sparse_base": null
+  },
   "context_files": [
     "AGENTS.md"
   ],

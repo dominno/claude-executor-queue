@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 # Executor queue
 
-version: 3.9.2
+version: 3.10.0
 ## Decide and prepare
 
 Use the project's ledger/queue if AGENTS.md or CLAUDE.md defines one. Use xq only when none exists.
@@ -40,8 +40,8 @@ Git >= 2.31 is required for `--path-format`; doctor reports the version and warn
 Discover the default branch with `git symbolic-ref --short refs/remotes/origin/HEAD`; choose explicitly if absent.
 Set the primary checkout (also from a linked worktree):
 `root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`
-Set `branch` to the chosen branch and `wt` to a fresh absolute sibling path; for bare/separate git dirs set `root` explicitly.
-`git -C "${root:?}" worktree add -b xq/<id> "${wt:?}" "${branch:?}"`; prepare real dependencies as authorized, or share a cache or read-only environment as in [shared dependencies](references/codex.md#shared-dependencies); never symlink one another checkout writes to. `preflight --worktree` and `assign` refuse the primary checkout; `assign` also refuses a launched Codex task without `--worktree` or in a worktree another Codex task is still running in.
+For bare/separate git dirs set `root` explicitly. `xq.py worktree --id <id> --brief .agents/briefs/<id>.md [--base <ref>] [--full]` creates a fresh task worktree (base: config `main`, otherwise `main`); set `wt` to its printed absolute path.
+Config `worktree.sparse_base` enables cone checkout of base directories plus backticked `Files:` paths; omitted/null or `--full` gives a full checkout. Existing paths/branches refuse. Prepare real dependencies as authorized, or share a cache or read-only environment as in [shared dependencies](references/codex.md#shared-dependencies); never symlink one another checkout writes to. `preflight --worktree` and `assign` refuse the primary checkout; `assign` also refuses a launched Codex task without `--worktree` or in a worktree another Codex task is still running in.
 Immediately before every Codex launch, run `xq.py preflight --executor codex --worktree "${wt:?}"`; proceed only on exit 0. This check does not reserve a slot. A worktree behind the default branch gets `WARN stale base` with the exact `git -C <wt> rebase <main>` fix (config `stale_base`: warn, refuse or off; assign repeats it).
 Launch: `node "${CC:?}" task --background --write --cwd "${wt:?}" --effort medium [--model "<model>"] --prompt-file "${root:?}/.agents/briefs/<id>.md"`. With config `context_files` (or per task), first run `xq.py compose --brief .agents/briefs/<id>.md [--context <repo file>]...`, pass its printed path (`"${root:?}/.agents/review/<id>.prompt.md"`) as `--prompt-file` and add `--prompt .agents/review/<id>.prompt.md` to assign.
 Immediately record: `xq.py assign --id <id> --executor codex --brief .agents/briefs/<id>.md --job <jobId> --worktree "${wt:?}" --effort medium`; pass the same `--model` (and `--effort`) to the companion task and to xq.py assign.

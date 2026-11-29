@@ -68,6 +68,7 @@ def config(root):
         check_history_config(data)
         check_admission_config(data)
         check_prune_config(data)
+        check_worktree_config(data)
         if any(key in data and data[key] not in modes for key, modes in CHECK_MODES.items()):
             raise ValueError()
         return data
@@ -85,12 +86,26 @@ def config(root):
              'import_map: {}; max_swap_gb/min_free_mem_gb: finite nonnegative GiB; idle_block_every: duration '
              'such as 30m or 1h; extra_checks: list of command strings; extra_checks_timeout: duration; '
              'prune: idle_hours/pressure_idle_hours finite nonnegative hours, auto_on_pressure boolean, '
-             'keep_file/receipt_dir repo-relative paths, keep_if_command command string or argv list)'.format(
+             'keep_file/receipt_dir repo-relative paths, keep_if_command command string or argv list; '
+             'worktree: dir nonempty path, branch_prefix string, sparse_base null or repo-relative directory list)'.format(
                  '/'.join(LOCAL_EXECUTOR_LIMITS), IMPORT_MAP_SHAPE))
 
 
 def nonempty_strings(value):
     return isinstance(value, list) and all(isinstance(x, str) and x.strip() for x in value)
+
+
+def check_worktree_config(data):
+    value = data.get('worktree', {})
+    if not isinstance(value, dict):
+        raise ValueError()
+    if 'dir' in value and (not isinstance(value['dir'], str) or not value['dir'].strip() or '\0' in value['dir']):
+        raise ValueError()
+    if 'branch_prefix' in value and not isinstance(value['branch_prefix'], str):
+        raise ValueError()
+    if value.get('sparse_base') is not None and (not nonempty_strings(value['sparse_base']) or
+                                               any(not repo_relative(path) for path in value['sparse_base'])):
+        raise ValueError()
 
 
 def check_brief_config(data):
