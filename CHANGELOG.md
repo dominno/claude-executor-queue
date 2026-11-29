@@ -1,5 +1,16 @@
 # Changelog
 
+## v3.10 — 3.10.0 — 2026-11-29
+
+### Added
+- `worktree --id <id> --brief <brief.md> [--base <ref>] [--full]` creates a task worktree without an initial
+  full checkout. Config `worktree.sparse_base` enables cone sparse checkout of configured directories plus
+  directories from backticked `Files:` paths; new files use the nearest existing parent at the pinned base.
+  `worktree.dir` and `worktree.branch_prefix` customize the default `../<repo>-worktrees/<id>` path and
+  `codex/<id>` branch. Omitted/null sparse configuration or `--full` gives a full checkout. Existing paths and
+  branches are refused, and partial failures preserve created state for inspection. Includes temporary Git
+  repository tests and a regression check that sparse exclusions remain clean during verification.
+
 ## v3.9 — 3.9.2 — 2026-11-29
 
 ### Fixed

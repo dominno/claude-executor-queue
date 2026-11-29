@@ -9,6 +9,7 @@ from .commands.executors import cmd_agy_sync, cmd_cloud_collect, cmd_cloud_envel
 from .commands.read import cmd_events, cmd_hook, cmd_pause, cmd_status
 from .commands.record import cmd_ack, cmd_close, cmd_finish, cmd_merge, cmd_verify
 from .commands.maintenance import cmd_prune
+from .commands.worktree import cmd_worktree
 from .commands.setup import cmd_assign, cmd_brief_lint, cmd_compose, cmd_import, cmd_init, cmd_preflight, doctor
 
 
@@ -85,6 +86,11 @@ def add_setup_commands(command, task_id):
     s = command('doctor', 'check git, ignores, plugins, executor auth and the Codex default model', doctor)
     s.add_argument('--need', help='comma-separated executors to check: codex,agy,cloud (default: all)')
     s.add_argument('--offline', action='store_true', help='run local checks without executor authentication probes')
+    s = command('worktree', 'create a task worktree with an optional cone sparse checkout', cmd_worktree)
+    s.add_argument('--id', required=True, help=task_id)
+    s.add_argument('--brief', required=True, help='brief path, relative to the primary checkout or absolute')
+    s.add_argument('--base', help='starting ref (default: config main, otherwise main)')
+    s.add_argument('--full', action='store_true', help='use a full checkout even with worktree.sparse_base configured')
     s = command('preflight', 'check load, disk and running executor counts before a launch', cmd_preflight)
     s.add_argument('--executor', choices=tuple(LOCAL_EXECUTOR_LIMITS), required=True, help='executor about to be launched')
     s.add_argument('--worktree', help='absolute worktree about to be launched (Codex): also check its base is not '

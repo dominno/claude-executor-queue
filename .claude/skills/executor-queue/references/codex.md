@@ -38,13 +38,32 @@ No executor receives permission for paid calls, network, push or merge merely by
    IDs start with an ASCII letter/digit, then letters/digits/dots/underscores/hyphens, at most 120 characters.
    Tools and results needed later belong in tracked paths, not temporary folders.
    Check its shape with `python3 "$xq" brief-lint --brief .agents/briefs/<id>.md` ([brief lint](#brief-lint)).
-2. Prepare Codex's worktree from the discovered default branch (if origin/HEAD is absent, set it or choose a branch explicitly):
+2. Create Codex's task worktree (base: config `main`, otherwise `main`; pass `--base <ref>` to override):
    ```sh
    root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
-   branch=$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#origin/##')
-   wt="$(dirname "$root")/$(basename "$root")-wt/<id>"
-   git -C "$root" worktree add -b xq/<id> "$wt" "$branch"
+   python3 "$xq" worktree --id <id> --brief .agents/briefs/<id>.md
+   wt="$(dirname "$root")/$(basename "$root")-worktrees/<id>"
    ```
+   The command prints the created absolute path and sparse directory list. The `wt` assignment above is the
+   default; with `worktree.dir` configured, set it to the printed path. Branches default to `codex/<id>`.
+   Existing paths (even empty directories) or branches are refused; nothing is deleted, including after a
+   partial failure. Inspect any preserved path and branch before retrying with a fresh id.
+
+   To avoid checking out large evidence/media trees, configure a base set of code directories:
+   ```json
+   {"worktree": {"sparse_base": ["src", "tests"]}}
+   ```
+   xq adds directories from backticked paths on the brief's `Files:` line. It ignores prose, unquoted paths,
+   comments and fenced examples. A glob such as `docs/**/*.md` contributes `docs`, the directory before its first
+   wildcard. Paths are repository-relative; absolute paths, traversal and `.git` paths are refused.
+   Selections are deduplicated and checked against the pinned base commit's tree, not the current checkout.
+   Missing configured directories are omitted. A file that does not exist yet contributes its nearest existing
+   parent directory; if that is the repository root, no extra cone is needed. Cone mode always includes root
+   files and files directly in ancestors of selected directories. An empty `sparse_base` list selects only the
+   brief's directories (or root files only). Omitted/null `sparse_base`, or `--full`, creates a full checkout.
+   Creation uses `git worktree add --no-checkout`, then `sparse-checkout set --cone` and `checkout`, so sparse
+   worktrees never first materialize a full tree. See [configuration](configuration.md) for location and branch settings.
+
    `assign` refuses a launched (non-`--queued`) Codex task without `--worktree`, and so does promoting a queued one;
    `--force` records an explicit exception.
    On retry use a fresh id or `-r2` branch/path; inspect existing worktrees first. Prepare real dependencies there

@@ -11,7 +11,7 @@ config temp files stay local (`xq.py init` excludes them).
 Two examples are included:
 [`assets/config.json`](../assets/config.json) is a minimal opt-in, and
 [`assets/config.full.json`](../assets/config.full.json) lists every key at its default
-(with sample `main`, `context_files` and `import_map` values; the checks that are off unless set are left out). Merge either one with any existing config.
+(with sample `main`, `context_files`, `import_map` and `worktree.dir` values; the checks that are off unless set are left out). Merge either one with any existing config.
 
 ## Keys
 
@@ -23,6 +23,9 @@ Two examples are included:
 | `min_free_gb` | finite number of 0 or more; default `5` | `preflight` refuses when the repository volume or the temp volume has less free space (GiB). | [Launch preflight](codex.md#launch-preflight) |
 | `max_load_per_cpu` | finite number above 0; default `1.0` | `preflight` refuses when the 1-minute load divided by the CPU count is above this value. Windows skips this check. | [Launch preflight](codex.md#launch-preflight) |
 | `main` | branch name; default: `origin/HEAD` | The default branch for `merge`, `cloud-envelope`, `cloud-collect`, the stale-base check and the review range. Set it when `origin/HEAD` is unset; `--main` overrides it per command. | [Cloud](cloud.md) |
+| `worktree.dir` | nonempty path; default `../<repo>-worktrees` | Parent directory for `worktree --id <id>`; relative paths resolve from the primary checkout, absolute paths are accepted. `<repo>` is the primary checkout's directory name. | [Starting a task](codex.md#tasks) |
+| `worktree.branch_prefix` | string; default `codex/` | Prepended to the task id to create the branch. The resulting branch must be a valid Git branch and must not exist. | [Starting a task](codex.md#tasks) |
+| `worktree.sparse_base` | list of repo-relative directories; default absent/null (full checkout) | Enables cone sparse checkout of existing base directories plus directories from backticked paths on the brief's `Files:` line. An empty list uses only brief paths. `--full` overrides it. New files use the nearest existing parent at the base commit; root files are included automatically. | [Starting a task](codex.md#tasks) |
 | `context_files` | list of repo-relative regular files; default: none | `xq.py compose` writes these files and then the brief into one launch prompt. Absolute paths, `..`, symlinks and missing files are refused. | [Context preamble](codex.md#context-preamble) |
 | `brief_lint` | object, see below; default: absent | Turns on brief checking at `assign`. Without this key, `assign` does not lint. The `brief-lint` command always lints, using the defaults. | [Brief lint](codex.md#brief-lint) |
 | `scope_check` | `off`, `warn` or `enforce`; default `warn` | Compares a Codex delivery with the brief's Acceptance `Files:`. `enforce` refuses `verify --verdict pass` unless you pass `--accept-scope "<reason>"`. | [Declared scope](codex.md#declared-scope) |
@@ -37,6 +40,11 @@ Two examples are included:
 
 `extra_checks` commands come from the config file, which you can track in Git: anyone who can change that file can
 run commands in every session that runs the Stop hook. Review config changes like code, and keep commands read-only.
+
+The `worktree` keys belong in one nested object, for example
+`{"worktree": {"dir": "../project-worktrees", "branch_prefix": "codex/", "sparse_base": ["src", "tests"]}}`.
+`worktree --base <ref>` overrides its starting point; otherwise it uses config `main`, falling back to `main`
+when unconfigured. Creating a worktree does not launch or assign a task and does not write the ledger.
 
 ### `brief_lint`
 
