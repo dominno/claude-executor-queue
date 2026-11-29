@@ -86,6 +86,23 @@ def session_status_entries(root, ref, branch, cloud, base_entries):
         yield name, tid, entry
 
 
+def explain_cloud_refusals(cloud, relevant, bad):
+    """Explain every running task withheld by atomic batch validation, including valid siblings."""
+    explained = {key: list(messages) for key, messages in bad.items()}
+    for tid in relevant:
+        if cloud[tid].get('status') != 'running':
+            continue
+        key = cloud_batch_key(cloud[tid])
+        reasons = list(bad.get('*', ())) + list(bad.get(key, ()))
+        if not reasons or any(message.startswith('PROBLEM ' + tid + ':') for message in reasons):
+            continue
+        own = [message for message in reasons if message == 'MISSING ' + tid or
+               message.startswith('CHANGED ' + tid + ':')]
+        explained.setdefault(key, []).append('PROBLEM {}: batch not collected: {}'.format(
+            tid, '; '.join(own or reasons)))
+    return explained
+
+
 def select_cloud_batches(cloud, pending, rejected, *, seen, batch_branches, fetched, fetch_errors,
                          batch_filter, discover):
     """Choose the eligible finish rows using the snapshot and collected facts."""
@@ -131,7 +148,7 @@ def select_cloud_batches(cloud, pending, rejected, *, seen, batch_branches, fetc
     check_distinct_heads(candidates, within_batch=True)
     check_distinct_heads([row for row in candidates if group(row['id']) not in bad], within_batch=False)
     accepted = [row for row in pending if '*' not in bad and group(row['id']) not in bad]
-    return accepted, tuple(relevant), bad
+    return accepted, tuple(relevant), explain_cloud_refusals(cloud, relevant, bad)
 
 
 def cloud_collect_branches(root, branch, discover):
