@@ -6,6 +6,7 @@ import math
 from .. import VERSION
 from ..core.util import DURATION_RE, EXECUTORS, LOCAL_EXECUTOR_LIMITS, TASK_STATES
 from .commands.executors import cmd_agy_sync, cmd_cloud_collect, cmd_cloud_envelope, cmd_poll
+from .commands.gate import cmd_gate_commit
 from .commands.read import cmd_events, cmd_hook, cmd_pause, cmd_status
 from .commands.record import cmd_ack, cmd_close, cmd_finish, cmd_merge, cmd_verify
 from .commands.maintenance import cmd_prune
@@ -135,6 +136,9 @@ def add_setup_commands(command, task_id):
 
 def add_record_commands(command, task_id, force):
     """finish, verify, merge, ack and close: verdicts and outcomes the lead records."""
+    s = command('gate-commit', 'pre-commit gate: refuse an incoming merge head without a pass verdict', cmd_gate_commit)
+    s.add_argument('--allow', metavar='REASON', help='bypass the merge gate with a nonempty reason, recorded as '
+                   'an override event in the ledger')
     s = command('finish', 'record the actual result of a running task', cmd_finish)
     s.add_argument('--id', required=True, help=task_id)
     s.add_argument('--force', action='store_true', help=force)

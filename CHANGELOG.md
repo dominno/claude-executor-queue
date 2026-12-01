@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `gate-commit [--allow "<reason>"]` provides an offline project pre-commit check. Ordinary commits pass
+  silently; merges require a current pass for the incoming head, a passed descendant with the same tree,
+  or a cloud delivery followed only by recognized status commits. Refusals name the incoming SHA,
+  matching task verdicts and the next verification command. An explicit nonempty bypass reason is
+  recorded as an `override` ledger event. Git metadata is queried in batches rather than once per task.
+  Includes hook wiring instructions, temporary Git repository tests and a 5,000-line ledger check.
+
 ## v3.11 — 3.11.0 — 2026-11-29
 
 ### Added
