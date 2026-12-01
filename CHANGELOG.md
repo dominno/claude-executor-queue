@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- After recording a merge, `merge` attempts to remove that task's worktree through the shared prune
+  decision and removal path, with the same JSON receipt format and safety refusals. It skips only the
+  idle wait; dirty, protected, kept, busy, unmerged or shared open-task worktrees stay. Branches survive.
+  Output reports `worktree removed <path> (receipt <file>)` or `worktree kept: <reason>`. Cleanup errors
+  never change the merge event or successful exit code. Config `prune.on_merge` defaults to `true`;
+  boolean `false` disables this cleanup silently.
+
 ## v3.11 — 3.11.0 — 2026-11-29
 
 ### Added
