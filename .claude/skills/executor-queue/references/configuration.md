@@ -17,7 +17,7 @@ Two examples are included:
 
 | Key | Type and default | What it does | More |
 | --- | --- | --- | --- |
-| `keep_busy` | list of `codex`, `agy`, `cloud`; default `[]` | The Stop hook flags a listed executor that has no running task. Without this key, it flags only executors with `assign --queued` backlog, and agy only when listed here. | [Stop hook](../assets/README.md) |
+| `keep_busy` | list of `codex`, `agy`, `cloud`; default `[]` | The Stop hook flags a listed executor with a free slot (`limits` minus running tasks; 1 when no limit applies). Without this key, it flags only executors with `assign --queued` backlog, and agy only when listed here. | [Stop hook](../assets/README.md) |
 | `paused` | list of `codex`, `agy`, `cloud`; default `[]` | The Stop hook skips idle and stale checks for a listed executor. `xq.py pause --executor X` adds X and `--resume` removes it, so you rarely edit this key by hand. | [Status](job-status.md) |
 | `limits` | object with `codex` and `agy` keys, each a nonnegative integer; default `{"codex": 2, "agy": 1}` | The maximum number of running tasks per local executor, used by `preflight` and the Stop hook. `0` disables launches. | [Launch preflight](codex.md#launch-preflight) |
 | `min_free_gb` | finite number of 0 or more; default `5` | `preflight` refuses when the repository volume or the temp volume has less free space (GiB). | [Launch preflight](codex.md#launch-preflight) |

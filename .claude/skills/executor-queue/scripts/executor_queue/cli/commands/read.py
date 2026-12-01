@@ -78,17 +78,21 @@ def cmd_status(a):
     return 0
 
 
-def idle_problems(root, all_tasks, tasks, data):
-    """'<executor> idle; ...' problems for executors with queued work or keep_busy and no running task."""
+def idle_problems(root, all_tasks, tasks, data, ready=None):
+    """'<executor> idle; ...' problems for executors with queued work or keep_busy and a free slot (limit minus
+    running tasks; limit from config `limits`, else the local default, else 1). `ready`, when a list, receives the
+    executor of every problem that has a queued item."""
     problems, capacity = [], None
     for ex in EXECUTORS:
         if ex in data.get('paused', []):
             continue
         queued = [t['id'] for t in tasks if t.get('executor') == ex and t.get('status') == 'queued']
-        busy = any(t.get('executor') == ex and t.get('status') == 'running' for t in tasks)
+        running = sum(t.get('executor') == ex and t.get('status') == 'running' for t in tasks)
+        limit = data.get('limits', {}).get(ex, LOCAL_EXECUTOR_LIMITS.get(ex, 1))
+        free = limit - running
         if ADAPTERS[ex].idle_alert_needs_keep_busy and ex not in data.get('keep_busy', []):
             continue
-        if not busy and (queued or ex in data.get('keep_busy', [])):
+        if free > 0 and (queued or ex in data.get('keep_busy', [])):
             if ex in LOCAL_EXECUTOR_LIMITS:
                 if capacity is None:
                     capacity, details = preflight_status(root, all_tasks, data)
@@ -98,7 +102,10 @@ def idle_problems(root, all_tasks, tasks, data):
                 if capacity[ex]:
                     print(ex + ' preflight refused: ' + '; '.join(capacity[ex]), file=sys.stderr)
                     continue
-            problems.append(ex + ' idle; ' + ('next queued item ' + queued[0] if queued else 'no queued item; pause or review keep_busy configuration'))
+            slots = '{} of {} slots free; '.format(free, limit) if running else ''
+            problems.append(ex + ' idle; ' + slots + ('next queued item ' + queued[0] if queued else 'no queued item; pause or review keep_busy configuration'))
+            if queued and ready is not None:
+                ready.append(ex)
     return problems
 
 
@@ -137,12 +144,13 @@ def cmd_hook(a):
     if unverified:
         problems.append('finished but not verified: ' + ', '.join(unverified[:8]))
     data = config(root)
-    idle = idle_problems(root, all_tasks, tasks, data)
+    ready = []
+    idle = idle_problems(root, all_tasks, tasks, data, ready)
     old = [t['id'] for t in tasks if t.get('executor') not in data.get('paused', []) and stale(t, a.stale_hours)]
     if old:
         problems.append('stale running: ' + ', '.join(old[:8]) + '; poll/reconcile before retrying')
     problems += extra_check_problems(root, data)
-    if idle and not problems and not active and idle_throttled(root, data):
+    if idle and not problems and not active and not ready and idle_throttled(root, data):
         print('Executors (shared queue): ' + ' | '.join(idle) + ' (idle reminder throttled by idle_block_every)',
               file=sys.stderr)
         return 0
