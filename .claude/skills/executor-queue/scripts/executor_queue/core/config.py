@@ -85,7 +85,7 @@ def config(root):
              'scope_check: off|warn|enforce; stale_base: off|warn|refuse; ledger: repo-relative *.jsonl path; '
              'import_map: {}; max_swap_gb/min_free_mem_gb: finite nonnegative GiB; idle_block_every: duration '
              'such as 30m or 1h; extra_checks: list of command strings; extra_checks_timeout: duration; '
-             'prune: idle_hours/pressure_idle_hours finite nonnegative hours, auto_on_pressure boolean, '
+             'prune: idle_hours/pressure_idle_hours finite nonnegative hours, auto_on_pressure/on_merge boolean, '
              'keep_file/receipt_dir repo-relative paths, keep_if_command command string or argv list; '
              'worktree: dir nonempty path, branch_prefix string, sparse_base null or repo-relative directory list)'.format(
                  '/'.join(LOCAL_EXECUTOR_LIMITS), IMPORT_MAP_SHAPE))
@@ -146,7 +146,7 @@ def check_prune_config(data):
         raise ValueError()
     if any(key in value and not finite_nonnegative(value[key]) for key in ('idle_hours', 'pressure_idle_hours')):
         raise ValueError()
-    if 'auto_on_pressure' in value and type(value['auto_on_pressure']) is not bool:
+    if any(key in value and type(value[key]) is not bool for key in ('auto_on_pressure', 'on_merge')):
         raise ValueError()
     for key in ('keep_file', 'receipt_dir'):
         if key in value and (not isinstance(value[key], str) or not value[key].strip() or

@@ -18,6 +18,7 @@ from ...core.util import EXECUTORS, fail, INTEGRATING_EXECUTORS, listed_paths, s
 from ...port import runner
 from ...port.adapter import adapter_for
 from ...port.runner import worktree_git
+from .maintenance import prune_merged_worktree
 
 
 @ledger_mutation
@@ -132,6 +133,14 @@ def cmd_verify(a, root):
     return 0
 
 
+def warn_merge_peers(root, task_id, review_base, sha):
+    messages = runner.git('log', '--format=%B', (review_base + '..' + sha) if review_base else sha, cwd=root)
+    for tid, peer in ledger.state(root).items():
+        if (tid != task_id and peer.get('verdict') != 'pass' and peer.get('reason') != 'superseded-by:' + task_id and
+                re.search(r'(?<![\w.-])' + re.escape(tid) + r'(?![\w.-])', messages)):
+            print('WARN commit names non-pass task ' + tid)
+
+
 @ledger_mutation
 def cmd_merge(a, root):
     t = require_task(root, a, ('done',), 'merge')
@@ -186,12 +195,9 @@ def cmd_merge(a, root):
             print('WARN {} commit(s) after verified head {}: {}; inspect all intervening commits'.format(
                 len(after), short(head), '; '.join('{} {}'.format(short(c), s) for c, s in after[:5])))
     review_base = t.get('review_base') or t.get('base') or head
-    messages = runner.git('log', '--format=%B', (review_base + '..' + sha) if review_base else sha, cwd=root)
-    for tid, peer in ledger.state(root).items():
-        if (tid != a.id and peer.get('verdict') != 'pass' and peer.get('reason') != 'superseded-by:' + a.id and
-                re.search(r'(?<![\w.-])' + re.escape(tid) + r'(?![\w.-])', messages)):
-            print('WARN commit names non-pass task ' + tid)
+    warn_merge_peers(root, a.id, review_base, sha)
     append(root, dict(event='merge', id=a.id, commit=sha, force=a.force))
+    prune_merged_worktree(root, t)
     return 0
 
 

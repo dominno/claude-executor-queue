@@ -126,9 +126,10 @@ def prune_idle_guard(root, checkout, main, hours):
     head = runner.worktree_git(checkout, 'rev-parse', '--verify', 'HEAD^{commit}').strip()
     if runner.run(['git', 'merge-base', '--is-ancestor', head, main], cwd=root).returncode:
         return 'HEAD is not an ancestor of main'
-    created, modified = prune_activity(checkout)
-    if prune_clock() - max(created, modified) < hours * 3600:
-        return 'creation or modification is below {:.2f} idle hours'.format(hours)
+    if hours:
+        created, modified = prune_activity(checkout)
+        if prune_clock() - max(created, modified) < hours * 3600:
+            return 'creation or modification is below {:.2f} idle hours'.format(hours)
     return prune_clean(checkout)
 
 
@@ -193,12 +194,7 @@ def write_prune_receipt(path, receipt, initial=False):
         os.replace(str(target), str(path))
 
 
-def run_prune(root, data, execute=False, pressure=None, min_idle_hours=None, protected=()):
-    settings = data.get('prune', {})
-    if pressure is None:
-        pressure = disk_pressure(root, data)
-    rows = prune_worktrees(root)
-    main = prune_main(root, data, rows)
+def start_prune_receipt(root, settings, main, execute, pressure):
     directory = root / settings.get('receipt_dir', '.agents/review/prune')
     paths.safe_path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -206,19 +202,73 @@ def run_prune(root, data, execute=False, pressure=None, min_idle_hours=None, pro
     receipt = dict(schema_version=1, timestamp=ledger.now(), execute=execute, pressure=pressure,
                    main=main, worktrees=[])
     write_prune_receipt(path, receipt, initial=True)
+    return path, receipt
+
+
+def prune_entry(root, row, rows, main, tasks, settings, pressure, idle, protected, merged_only=False):
+    entry = dict(path=row['worktree'], head=row.get('HEAD'), branch=row.get('branch'))
+    try:
+        keeps = prune_keeps(root, settings)
+        reason = prune_decision(root, row, rows, main, tasks, settings, keeps, pressure, idle, protected)
+        if not reason and merged_only and any(not t.get('merged') and
+                                             same_worktree(t.get('worktree'), row['worktree']) for t in tasks):
+            reason = 'other open task assigned in worktree'
+        entry.update(decision='keep' if reason else 'would remove', reason=reason or 'all safety rules pass')
+    except (OSError, ValueError, RuntimeError, SystemExit) as exc:
+        entry.update(decision='keep', reason='safety check unavailable: ' + str(exc))
+    return entry
+
+
+def prune_merged_worktree(root, task):
+    """Best-effort cleanup after the merge event is durable; the caller holds the ledger lock."""
+    entry, path = {}, None
+    try:
+        data = config(root)
+        settings = data.get('prune', {})
+        if not settings.get('on_merge', True):
+            return
+        if not task.get('worktree'):
+            raise ValueError('task has no recorded worktree')
+        rows = prune_worktrees(root)
+        row = next((r for r in rows if same_worktree(r['worktree'], task['worktree'])), None)
+        if row is None:
+            raise ValueError('task worktree is not registered')
+        main = prune_main(root, data, rows)
+        path, receipt = start_prune_receipt(root, settings, main, True, False)
+        protected = (Path.cwd(), path.parent)
+        entry = prune_entry(root, row, rows, main, list(ledger.state(root).values()), settings,
+                            False, 0, protected, merged_only=True)
+        if entry['decision'] == 'would remove':
+            prune_remove(root, row, entry, receipt, path)
+        else:
+            receipt['worktrees'].append(entry)
+        write_prune_receipt(path, receipt)
+    except (Exception, SystemExit) as exc:
+        # A final receipt update can fail after Git has already removed the tree.
+        if entry.get('decision') == 'removed':
+            print('WARN worktree receipt update failed: ' + display_name(str(exc)))
+        else:
+            entry['reason'] = 'cleanup unavailable: ' + str(exc)
+    if entry.get('decision') == 'removed':
+        print('worktree removed {} (receipt {})'.format(display_name(task['worktree']), path))
+    else:
+        print('worktree kept: ' + display_name(entry['reason']))
+
+
+def run_prune(root, data, execute=False, pressure=None, min_idle_hours=None, protected=()):
+    settings = data.get('prune', {})
+    if pressure is None:
+        pressure = disk_pressure(root, data)
+    rows = prune_worktrees(root)
+    main = prune_main(root, data, rows)
+    path, receipt = start_prune_receipt(root, settings, main, execute, pressure)
+    directory = path.parent
     protected = tuple(protected) + (Path.cwd(), directory)
     removed, failed = [], False
     with ledger.ledger_lock(root):
         tasks = list(ledger.state(root).values())
         for row in rows:
-            entry = dict(path=row['worktree'], head=row.get('HEAD'), branch=row.get('branch'))
-            try:
-                keeps = prune_keeps(root, settings)
-                reason = prune_decision(root, row, rows, main, tasks, settings, keeps, pressure,
-                                        min_idle_hours, protected)
-                entry.update(decision='keep' if reason else 'would remove', reason=reason or 'all safety rules pass')
-            except (OSError, ValueError, RuntimeError, SystemExit) as exc:
-                entry.update(decision='keep', reason='safety check unavailable: ' + str(exc))
+            entry = prune_entry(root, row, rows, main, tasks, settings, pressure, min_idle_hours, protected)
             if entry['decision'] == 'would remove' and execute:
                 if prune_remove(root, row, entry, receipt, path):
                     removed.append(row['worktree'])

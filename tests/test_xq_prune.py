@@ -72,7 +72,8 @@ def p(tmp_path, monkeypatch, isolated_queue_environment):
         if status != 'running':
             xq.append(repo, dict(event='finish', id=tid, status='done', summary='fixture'))
         if status in ('verified', 'merged'):
-            xq.append(repo, dict(event='verify', id=tid, verdict='pass', by='reader', head=base))
+            xq.append(repo, dict(event='verify', id=tid, verdict='pass', by='reader',
+                                head=base, verified_head=base))
         if status == 'merged':
             xq.append(repo, dict(event='merge', id=tid, commit=base))
 
@@ -336,6 +337,7 @@ def test_preflight_prunes_once_and_rechecks_disk(p, recover, enabled, capsys):
 
 @pytest.mark.parametrize('prune', [None, [], {'idle_hours': -1}, {'pressure_idle_hours': True},
                                   {'idle_hours': float('inf')}, {'auto_on_pressure': 'true'},
+                                  {'on_merge': 'true'}, {'on_merge': 1}, {'on_merge': None},
                                   {'keep_file': '../keep'}, {'receipt_dir': '/tmp/receipts'},
                                   {'keep_if_command': []}])
 def test_invalid_prune_config_refuses(p, prune):
@@ -437,3 +439,116 @@ def test_preflight_protects_an_old_eligible_launch_worktree(p):
     p.readings['repo_free_gb'] = 1
     assert p.cli('preflight', '--executor', 'codex', '--worktree', str(launch)) == 1
     assert launch.exists()
+
+
+@pytest.mark.parametrize('on_merge', [None, True, False])
+def test_merge_removes_only_its_worktree_and_keeps_branch(p, on_merge, capsys):
+    wt = p.wt('with space')
+    other = p.wt('other')
+    p.task(wt, status='verified')
+    if on_merge is not None:
+        p.configure(prune=dict(on_merge=on_merge, receipt_dir='receipts'))
+    # A merge skips idle even for a newly created tree with future work-file timestamps.
+    os.utime(wt / 'tracked', (p.clock[0] + 3600,) * 2)
+    assert p.cli('merge', '--id', 't', '--commit', p.base) == 0
+    assert p.xq.state(p.repo)['t']['merged'] == p.base
+    assert other.exists()
+    assert p.git('rev-parse', 'xq/with-space') == p.base
+    out = capsys.readouterr().out
+    if on_merge is False:
+        assert wt.exists()
+        assert 'worktree ' not in out
+        assert not (p.repo / 'receipts').exists()
+    else:
+        assert not wt.exists()
+        receipt = p.receipt()
+        assert receipt['execute'] is True
+        assert receipt['main'] == p.base
+        assert len(receipt['worktrees']) == 1
+        assert receipt['worktrees'][0]['decision'] == 'removed'
+        directory = p.repo / p.settings['prune'].get('receipt_dir', '.agents/review/prune')
+        path, = directory.glob('*.json')
+        assert f'worktree removed {wt} (receipt {path})' in out
+
+
+@pytest.mark.parametrize('rule,reason', [
+    ('dirty', 'changes'), ('process', 'process cwd'), ('cwd', 'protected cwd'),
+    ('primary', 'primary checkout'), ('keep', 'keep list'), ('locked', 'locked'),
+    ('unmerged', 'ancestor'), ('running', 'active task'), ('queued', 'active task'),
+    ('unverified', 'unverified task'), ('verified', 'open task'), ('probe', 'lsof'),
+])
+def test_merge_records_even_when_worktree_is_kept(p, rule, reason, capsys):
+    wt = p.repo if rule == 'primary' else p.wt()
+    p.task(wt, status='verified')
+    if rule == 'dirty':
+        (wt / 'tracked').write_text('edited')
+    elif rule == 'process':
+        p.lsof.stdout = 'p42\nn' + str(wt / 'child') + '\n'
+    elif rule == 'cwd':
+        p.monkeypatch.chdir(wt)
+    elif rule == 'keep':
+        (p.repo / 'keep.txt').write_text(str(wt) + '\n')
+        p.configure(prune=dict(keep_file='keep.txt'))
+    elif rule == 'locked':
+        p.git('worktree', 'lock', str(wt))
+    elif rule == 'unmerged':
+        (wt / 'tracked').write_text('unique commit')
+        p.git('add', '.', cwd=wt)
+        p.git('commit', '-qm', 'unmerged', cwd=wt)
+    elif rule in ('running', 'queued', 'unverified', 'verified'):
+        p.task(wt, status=rule, tid='other')
+    elif rule == 'probe':
+        p.lsof.returncode = 1
+    assert p.cli('merge', '--id', 't', '--commit', p.base) == 0
+    assert p.xq.state(p.repo)['t']['merged'] == p.base
+    assert wt.exists()
+    out = capsys.readouterr().out
+    assert 'worktree kept: ' in out
+    assert reason in out
+    row, = p.receipt()['worktrees']
+    assert row['decision'] == 'keep'
+    assert reason in row['reason']
+
+
+@pytest.mark.parametrize('failure', ['remove', 'receipt', 'final-receipt', 'decision', 'config'])
+def test_cleanup_failure_never_fails_a_recorded_merge(p, failure, capsys):
+    wt = p.wt()
+    p.task(wt, status='verified')
+    real_run = p.xq.run
+    real_write = p.xq.write_prune_receipt
+
+    def refuse(argv, **kwargs):
+        if 'worktree' in argv and 'remove' in argv:
+            assert '--force' not in argv
+            assert p.xq.state(p.repo)['t']['merged'] == p.base
+            return SimpleNamespace(returncode=1, stdout='', stderr='busy')
+        return real_run(argv, **kwargs)
+
+    def no_receipt(*args, **kwargs):
+        if failure == 'receipt' or not wt.exists():
+            raise OSError('disk full')
+        return real_write(*args, **kwargs)
+
+    def broken_decision(*args, **kwargs):
+        raise RuntimeError('probe failed')
+
+    def broken_config(*args, **kwargs):
+        raise SystemExit('cannot read config')
+
+    if failure == 'remove':
+        p.monkeypatch.setattr(p.xq.module_of('run'), 'run', refuse)
+    elif failure in ('receipt', 'final-receipt'):
+        p.monkeypatch.setattr(p.xq.module_of('write_prune_receipt'), 'write_prune_receipt', no_receipt)
+    elif failure == 'decision':
+        p.monkeypatch.setattr(p.xq.module_of('prune_decision'), 'prune_decision', broken_decision)
+    else:
+        p.monkeypatch.setattr(p.xq.module_of('prune_decision'), 'config', broken_config)
+    assert p.cli('merge', '--id', 't', '--commit', p.base) == 0
+    assert p.xq.state(p.repo)['t']['merged'] == p.base
+    assert wt.exists() is (failure != 'final-receipt')
+    out = capsys.readouterr().out
+    assert ('worktree kept: ' if wt.exists() else 'worktree removed ') in out
+    if failure == 'remove':
+        row, = p.receipt()['worktrees']
+        assert row['decision'] == 'error'
+        assert 'git worktree remove refused' in out
