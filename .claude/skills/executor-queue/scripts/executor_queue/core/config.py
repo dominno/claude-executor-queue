@@ -49,7 +49,7 @@ def config(root):
             data = json.load(stream)
         if not isinstance(data, dict):
             raise ValueError()
-        for key in ('keep_busy', 'paused'):
+        for key in ('keep_busy', 'paused', 'idle_alert_queued'):
             if key in data and (not isinstance(data[key], list) or any(x not in EXECUTORS for x in data[key])):
                 raise ValueError()
         limits = data.get('limits', {})
@@ -77,7 +77,7 @@ def config(root):
     except OSError as exc:
         fail('cannot read .agents/config.json: ' + str(exc))
     except (ValueError, OverflowError, RecursionError):
-        fail('invalid .agents/config.json (keep_busy/paused: executor lists; limits: {} nonnegative integers; '
+        fail('invalid .agents/config.json (keep_busy/paused/idle_alert_queued: executor lists; limits: {} nonnegative integers; '
              'min_free_gb: finite nonnegative number; max_load_per_cpu: finite positive number; main: branch string; '
              'context_files: list of repo-relative paths; brief_lint: {{}} with mode off|warn|enforce, shape_mode '
              'off|warn|enforce (default: mode), restricted: strings, handoff_marker: string, fields: {{"Name": '

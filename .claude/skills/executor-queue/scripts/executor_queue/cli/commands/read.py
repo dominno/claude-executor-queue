@@ -80,7 +80,8 @@ def cmd_status(a):
 
 def idle_problems(root, all_tasks, tasks, data, ready=None):
     """'<executor> idle; ...' problems for executors with queued work or keep_busy and a free slot (limit minus
-    running tasks; limit from config `limits`, else the local default, else 1). `ready`, when a list, receives the
+    running tasks; limit from config `limits`, else the local default, else 1). An executor in `idle_alert_queued`
+    (and not in keep_busy) is flagged only with a queued item; an empty queue prints a warning line. `ready`, when a list, receives the
     executor of every problem that has a queued item."""
     problems, capacity = [], None
     for ex in EXECUTORS:
@@ -90,7 +91,12 @@ def idle_problems(root, all_tasks, tasks, data, ready=None):
         running = sum(t.get('executor') == ex and t.get('status') == 'running' for t in tasks)
         limit = data.get('limits', {}).get(ex, LOCAL_EXECUTOR_LIMITS.get(ex, 1))
         free = limit - running
-        if ADAPTERS[ex].idle_alert_needs_keep_busy and ex not in data.get('keep_busy', []):
+        keep = ex in data.get('keep_busy', [])
+        warn_only = ex in data.get('idle_alert_queued', []) and not keep
+        if ADAPTERS[ex].idle_alert_needs_keep_busy and not keep and not warn_only:
+            continue
+        if warn_only and free > 0 and not queued:
+            print(ex + ' idle; no queued item (idle_alert_queued: warning only)', file=sys.stderr)
             continue
         if free > 0 and (queued or ex in data.get('keep_busy', [])):
             if ex in LOCAL_EXECUTOR_LIMITS:
