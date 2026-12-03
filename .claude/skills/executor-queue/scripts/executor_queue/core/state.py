@@ -4,8 +4,8 @@ import datetime
 import re
 
 from . import ledger, seams
-from .util import (EXECUTORS, fail, ID_RE, INTEGRATING_EXECUTORS, LOCAL_EXECUTOR_LIMITS, OBSERVATION_STATES,
-                   OPTION_RE, SHA_RE, TASK_STATES)
+from .util import (EXECUTORS, fail, ID_RE, INTEGRATING_EXECUTORS, OBSERVATION_STATES, OPTION_RE, SHA_RE,
+                   SLOT_LIMITS, TASK_STATES)
 
 
 def valid_id(tid):
@@ -99,7 +99,7 @@ def is_open_task(task):
 
 def occupies_slot(task):
     executor = task.get('executor')
-    return isinstance(executor, str) and executor in LOCAL_EXECUTOR_LIMITS and task.get('status') == 'running'
+    return isinstance(executor, str) and executor in SLOT_LIMITS and task.get('status') == 'running'
 
 
 def status_observation(task):

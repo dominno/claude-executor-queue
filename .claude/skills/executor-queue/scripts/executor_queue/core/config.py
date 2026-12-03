@@ -9,7 +9,7 @@ import re
 from . import paths
 from .brief import BRIEF_LINT_DEFAULTS, BRIEF_LINT_MODES
 from .paths import DEFAULT_LEDGER, repo_relative, safe_path
-from .util import duration_seconds, EXECUTORS, fail, LOCAL_EXECUTOR_LIMITS
+from .util import duration_seconds, EXECUTORS, fail, SLOT_LIMITS
 
 
 IMPORT_FIELDS = ('id', 'executor', 'status', 'brief', 'ts', 'event', 'verdict', 'by', 'commit', 'model', 'effort')
@@ -54,7 +54,7 @@ def config(root):
                 raise ValueError()
         limits = data.get('limits', {})
         if not isinstance(limits, dict) or any(
-                k not in LOCAL_EXECUTOR_LIMITS or type(v) is not int or v < 0
+                k not in SLOT_LIMITS or type(v) is not int or v < 0
                 for k, v in limits.items()):
             raise ValueError()
         for key, default in (('min_free_gb', 5), ('max_load_per_cpu', 1.0)):
@@ -69,6 +69,7 @@ def config(root):
         check_admission_config(data)
         check_prune_config(data)
         check_worktree_config(data)
+        check_codex_cloud_config(data)
         if any(key in data and data[key] not in modes for key, modes in CHECK_MODES.items()):
             raise ValueError()
         return data
@@ -87,8 +88,9 @@ def config(root):
              'such as 30m or 1h; extra_checks: list of command strings; extra_checks_timeout: duration; '
              'prune: idle_hours/pressure_idle_hours finite nonnegative hours, auto_on_pressure/on_merge boolean, '
              'keep_file/receipt_dir repo-relative paths, keep_if_command command string or argv list; '
-             'worktree: dir nonempty path, branch_prefix string, sparse_base null or repo-relative directory list)'.format(
-                 '/'.join(LOCAL_EXECUTOR_LIMITS), IMPORT_MAP_SHAPE))
+             'worktree: dir nonempty path, branch_prefix string, sparse_base null or repo-relative directory list; '
+             'codex_cloud: {{"env": "<environment id>", "attempts": positive integer, "branch": "<branch>", '
+             '"max_file_bytes": positive integer}})'.format('/'.join(SLOT_LIMITS), IMPORT_MAP_SHAPE))
 
 
 def nonempty_strings(value):
@@ -105,6 +107,25 @@ def check_worktree_config(data):
         raise ValueError()
     if value.get('sparse_base') is not None and (not nonempty_strings(value['sparse_base']) or
                                                any(not repo_relative(path) for path in value['sparse_base'])):
+        raise ValueError()
+
+
+# Codex Cloud environment ids and branches: printable, no option-like leading '-', no whitespace.
+CODEX_CLOUD_TOKEN_RE = re.compile(r'^[A-Za-z0-9._:/@+=-]{1,200}$')
+CODEX_CLOUD_KEYS = ('env', 'attempts', 'branch', 'max_file_bytes')
+
+
+def check_codex_cloud_config(data):
+    """Raise ValueError for an invalid codex_cloud object. Every key is optional here; assign --executor codex-cloud
+    refuses a missing env with the fix."""
+    value = data.get('codex_cloud', {})
+    if not isinstance(value, dict) or set(value) - set(CODEX_CLOUD_KEYS):
+        raise ValueError()
+    for key in ('env', 'branch'):
+        if key in value and not (isinstance(value[key], str) and CODEX_CLOUD_TOKEN_RE.fullmatch(value[key]) and
+                                 not value[key].startswith('-')):
+            raise ValueError()
+    if any(key in value and (type(value[key]) is not int or value[key] < 1) for key in ('attempts', 'max_file_bytes')):
         raise ValueError()
 
 

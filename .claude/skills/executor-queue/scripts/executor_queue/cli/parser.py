@@ -5,7 +5,9 @@ import math
 
 from .. import VERSION
 from ..core.util import DURATION_RE, EXECUTORS, LOCAL_EXECUTOR_LIMITS, TASK_STATES
-from .commands.executors import cmd_agy_sync, cmd_cloud_collect, cmd_cloud_envelope, cmd_poll
+from ..port.adapter import ADAPTERS
+from .commands.executors import (cmd_agy_sync, cmd_cloud_collect, cmd_cloud_envelope, cmd_codex_cloud_apply,
+                                 cmd_codex_cloud_collect, cmd_poll)
 from .commands.gate import cmd_gate_commit
 from .commands.read import cmd_events, cmd_hook, cmd_pause, cmd_status
 from .commands.record import cmd_ack, cmd_close, cmd_finish, cmd_merge, cmd_verify
@@ -41,6 +43,12 @@ def prune_idle_hours(value):
     return hours
 
 
+def positive_attempt(value):
+    if not value.isdigit() or not 1 <= int(value) <= 100:
+        raise argparse.ArgumentTypeError('must be an attempt number from 1 to 100')
+    return int(value)
+
+
 STATUS_FIELDS = ('state', 'review_base', 'base', 'head', 'verified_head', 'worktree', 'job')
 
 
@@ -70,8 +78,9 @@ def wait_interval(value):
 DESCRIPTION = """Offline executor ledger (stdlib, Python 3.8+).
 
 Use the project's own ledger/queue when it already has one. xq records work, never
-starts executors, sends files, commits, pushes, merges, or invents tasks. poll and
-doctor query installed tools; cloud commands fetch refs from the configured origin.
+starts executors, sends files, commits, pushes, merges, or invents tasks. The one
+exception: assign --executor codex-cloud submits the recorded task (codex cloud exec).
+poll and doctor query installed tools; cloud commands fetch refs from the configured origin.
 """
 
 EXIT_CODES = '''exit codes:
@@ -85,7 +94,7 @@ EXIT_CODES = '''exit codes:
 def add_setup_commands(command, task_id):
     """doctor, preflight, init and assign."""
     s = command('doctor', 'check git, ignores, plugins, executor auth and the Codex default model', doctor)
-    s.add_argument('--need', help='comma-separated executors to check: codex,agy,cloud (default: all)')
+    s.add_argument('--need', help='comma-separated executors to check: codex,agy,cloud,codex-cloud (default: all)')
     s.add_argument('--offline', action='store_true', help='run local checks without executor authentication probes')
     s = command('worktree', 'create a task worktree with an optional cone sparse checkout', cmd_worktree)
     s.add_argument('--id', required=True, help=task_id)
@@ -120,6 +129,8 @@ def add_setup_commands(command, task_id):
     s.add_argument('--force', action='store_true', help='start a new attempt over unverified finished work; also '
                                                          'bypasses an enforced brief_lint or stale_base refusal')
     s.add_argument('--prompt', help='composed prompt file actually launched (from compose); records prompt_sha256')
+    s.add_argument('--dry-run', action='store_true', help='codex-cloud: print the exact codex cloud exec command and '
+                   'the composed prompt path; record and submit nothing')
     s = command('brief-lint', 'check a brief: one Result:, final ## Acceptance with Files:/Checks:/Notes:, '
                 'configured restricted words and header fields', cmd_brief_lint)
     s.add_argument('--brief', required=True, help='brief path, relative to the primary checkout or absolute')
@@ -204,9 +215,11 @@ def add_read_commands(command):
 
 def add_executor_commands(command):
     """poll, agy-sync and the cloud commands, which consult executors."""
-    s = command('poll', 'refresh recorded Codex jobs and local agy artifacts', cmd_poll)
+    s = command('poll', 'refresh recorded Codex jobs and local agy artifacts (codex-cloud: only with --executor or '
+                '--id, which run codex cloud status)', cmd_poll)
     s.add_argument('--id', help='refresh just this recorded task. Use cloud-collect for Cloud.')
-    s.add_argument('--executor', choices=tuple(LOCAL_EXECUTOR_LIMITS), help='refresh only this executor')
+    s.add_argument('--executor', choices=tuple(name for name, adapter in ADAPTERS.items() if not adapter.poll_refusal),
+                   help='refresh only this executor')
     s.add_argument('--wait', action='store_true',
                    help='with --id: re-poll until the task is done/failed/blocked, a PROBLEM, or --timeout')
     s.add_argument('--timeout', type=wait_timeout, default=None,
@@ -224,6 +237,16 @@ def add_executor_commands(command):
     s.add_argument('--branch', help='bind the batch to this claude/ session branch')
     s.add_argument('--main', help='branch holding the pushed brief (default: config main or origin/HEAD)')
     s.add_argument('--reprint', action='store_true', help='print a recorded envelope again without reassigning')
+    s = command('codex-cloud-collect', 'save a ready codex-cloud task\'s diff (untrusted) with its sha256, list its '
+                'paths and problems; never applies it', cmd_codex_cloud_collect)
+    s.add_argument('--id', required=True, help='codex-cloud task id')
+    s.add_argument('--attempt', type=positive_attempt, help='best-of-N attempt to collect (codex cloud diff --attempt)')
+    s = command('codex-cloud-apply', 'git apply -3 a collected codex-cloud diff (sha256 re-checked) in a worktree at '
+                'the recorded base; never commits', cmd_codex_cloud_apply)
+    s.add_argument('--id', required=True, help='codex-cloud task id')
+    s.add_argument('--worktree', help='absolute path: an existing clean checkout at the base, or where to create one '
+                                      '(default: config worktree.dir/<id>, branch worktree.branch_prefix + id)')
+    s.set_defaults(force=False)
     s = command('cloud-collect', 'fetch and import published cloud reports', cmd_cloud_collect)
     s.add_argument('--branch', help='claude/ session branch to fetch')
     s.add_argument('--discover', action='store_true', help="discover and collect origin's claude/* branches")

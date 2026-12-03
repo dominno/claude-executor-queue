@@ -13,7 +13,8 @@ from ...core.config import config, write_config
 from ...core.ledger import ledger_mutation, now
 from ...core.paths import IDLE_STAMP, safe_path
 from ...core.state import is_open_task, stale, status_details, status_record, valid_id
-from ...core.util import display_name, duration_seconds, EXECUTORS, fail, LOCAL_EXECUTOR_LIMITS, short_reason, WINDOWS
+from ...core.util import (display_name, duration_seconds, EXECUTORS, fail, LOCAL_EXECUTOR_LIMITS, short_reason,
+                          SLOT_LIMITS, WINDOWS)
 from ...port.adapter import adapter_for, ADAPTERS
 from ...port import runner
 
@@ -80,7 +81,7 @@ def cmd_status(a):
 
 def idle_problems(root, all_tasks, tasks, data, ready=None):
     """'<executor> idle; ...' problems for executors with queued work or keep_busy and a free slot (limit minus
-    running tasks; limit from config `limits`, else the local default, else 1). An executor in `idle_alert_queued`
+    running tasks; limit from config `limits`, else the SLOT_LIMITS default, else 1). An executor in `idle_alert_queued`
     (and not in keep_busy) is flagged only with a queued item; an empty queue prints a warning line. `ready`, when a list, receives the
     executor of every problem that has a queued item."""
     problems, capacity = [], None
@@ -89,7 +90,7 @@ def idle_problems(root, all_tasks, tasks, data, ready=None):
             continue
         queued = [t['id'] for t in tasks if t.get('executor') == ex and t.get('status') == 'queued']
         running = sum(t.get('executor') == ex and t.get('status') == 'running' for t in tasks)
-        limit = data.get('limits', {}).get(ex, LOCAL_EXECUTOR_LIMITS.get(ex, 1))
+        limit = data.get('limits', {}).get(ex, SLOT_LIMITS.get(ex, 1))
         free = limit - running
         keep = ex in data.get('keep_busy', [])
         warn_only = ex in data.get('idle_alert_queued', []) and not keep

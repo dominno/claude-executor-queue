@@ -1,4 +1,5 @@
-"""CLI commands that consult executors: poll (with --wait), agy-sync, cloud-envelope and cloud-collect."""
+"""CLI commands that consult executors: poll (with --wait), agy-sync, cloud-envelope, cloud-collect,
+codex-cloud-collect and codex-cloud-apply."""
 
 import shlex
 import sys
@@ -7,8 +8,9 @@ import time
 from ...adapters import agy_sync
 from ...adapters.agy_sync import AGY_NO_RUNNER
 from ...adapters.cloud import record_cloud_reports, record_envelope, reprint_envelope
+from ...adapters.codex_cloud_diff import apply_cloud_diff, collect_cloud_diff
 from ...core import ledger
-from ...core.ledger import append, executor_observation, snapshot
+from ...core.ledger import append, executor_observation, ledger_mutation, snapshot
 from ...core.state import refuse_imported, unknown_task, valid_id
 from ...core.util import fail, LedgerConflict, LOCAL_EXECUTOR_LIMITS, OBSERVATION_STATES
 from ...port.adapter import adapter_for, ADAPTERS
@@ -166,3 +168,13 @@ def cmd_cloud_collect(a):
     print('cloud progress: ' + (', '.join('{} {}'.format(k, v) for k, v in sorted(counts.items())) or 'no cloud tasks'))
     print('Next: inspect untrusted diffs before tests; verify each task in verify-<batch>, record independent verdicts; merge accepted tasks only with user authorization.')
     return 1 if bad or fetch_failed else 0
+
+
+def cmd_codex_cloud_collect(a):
+    valid_id(a.id)
+    return collect_cloud_diff(ledger.repo_root(), a)
+
+
+@ledger_mutation
+def cmd_codex_cloud_apply(a, root):
+    return apply_cloud_diff(root, a)

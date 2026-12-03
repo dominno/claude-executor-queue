@@ -23,7 +23,8 @@ from .codex_worktree import (codex_delivery, codex_scope_paths, DEPENDENCY_DIRS,
 
 # --- ADAPTERS: Codex ----------------------------------------------------------------------------------------------
 
-CODEX_NON_TASK = ('--version', '--help', 'login', 'logout', 'status', 'completion', 'app-server')
+# `codex cloud ...` (codex-cloud submissions and queries) runs remotely: it never holds a local Codex slot.
+CODEX_NON_TASK = ('--version', '--help', 'login', 'logout', 'status', 'completion', 'app-server', 'cloud')
 
 
 def primary_checkout_message(root, tid):

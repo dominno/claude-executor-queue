@@ -1,7 +1,8 @@
 # ==================================================================================================================
 # ADAPTERS
 # Everything specific to one executor: Codex (companion jobs in local worktrees), agy (agy-bridge
-# artifacts) and Cloud (pushed session branches with status reports). Registered in ADAPTERS.
+# artifacts), Cloud (pushed session branches with status reports) and Codex Cloud (codex cloud tasks whose diff
+# the lead collects and applies). Registered in ADAPTERS.
 # ==================================================================================================================
 """Importing this package registers the adapters in ADAPTERS (port.adapter). Adapters use PORT and CORE, never
 the CLI.
@@ -16,12 +17,14 @@ from ..port.adapter import ADAPTERS
 from .agy import AgyAdapter
 from .cloud import CloudAdapter
 from .codex import CodexAdapter
+from .codex_cloud import CodexCloudAdapter
 
 
 # --- ADAPTERS: registry -------------------------------------------------------------------------------------------
 
 # Executor name -> adapter. EXECUTORS (argparse choices) lists the same names in the same order.
-ADAPTERS.update(codex=CodexAdapter, agy=AgyAdapter, cloud=CloudAdapter)
+ADAPTERS.update({'codex': CodexAdapter, 'agy': AgyAdapter, 'cloud': CloudAdapter,
+                 'codex-cloud': CodexCloudAdapter})
 assert tuple(ADAPTERS) == EXECUTORS
 # Everything xq keeps out of commits and status: its own state, then each adapter's private directories.
 PRIVATE_PATHS = XQ_PRIVATE_PATHS + tuple('/' + path + '/' for adapter in ADAPTERS.values()

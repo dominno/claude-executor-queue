@@ -201,8 +201,25 @@ def assign_event(a, brief, worktree, base, primary, review_base):
     return event
 
 
+def cmd_assign(a):
+    """Record a task. An executor xq submits itself (codex-cloud) is prepared before the ledger lock (a remote
+    fetch never holds it), recorded, then submitted, so the receipt exists before the remote call."""
+    adapter = ADAPTERS[a.executor]
+    dry_run = getattr(a, 'dry_run', False)
+    if not adapter.submits:
+        if dry_run:
+            fail('--dry-run applies only to an executor xq submits itself (codex-cloud)')
+        return record_assign(a)
+    valid_id(a.id)
+    root = ledger.repo_root()
+    a.prepared = adapter.prepare_assign(root, a)
+    if dry_run:
+        return adapter.submit(root, a, dry_run=True)
+    return record_assign(a) or adapter.submit(root, a)
+
+
 @ledger_mutation
-def cmd_assign(a, root):
+def record_assign(a, root):
     adapter = ADAPTERS[a.executor]
     if adapter.assign_refusal:
         fail(adapter.assign_refusal)
