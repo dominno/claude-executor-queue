@@ -1,7 +1,6 @@
 """Create a task worktree, optionally with a cone sparse checkout; never remove existing state."""
 
 import os
-from pathlib import Path
 import sys
 
 from ...core.brief import read_brief_text
@@ -10,7 +9,7 @@ from ...core.ledger import repo_root
 from ...core.repo import brief_path, resolve_commit
 from ...core.state import valid_branch, valid_id
 from ...core.util import fail
-from ...core.worktree import worktree_sparse_dirs
+from ...core.worktree import task_worktree_target, worktree_sparse_dirs
 from ...port import runner
 
 
@@ -21,10 +20,8 @@ def cmd_worktree(a):
     settings = data.get('worktree', {})
     brief, _ = brief_path(root, a.brief)
     text = read_brief_text(brief)
-    branch = settings.get('branch_prefix', 'codex/') + a.id
+    path, branch = task_worktree_target(root, settings, a.id)
     valid_branch(branch, root)
-    directory = Path(settings.get('dir', '../' + root.name + '-worktrees')).expanduser()
-    path = (root / directory) / a.id
     if os.path.lexists(str(path)):
         fail('worktree path already exists: ' + str(path))
     path = path.resolve()
