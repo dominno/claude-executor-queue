@@ -1,8 +1,33 @@
 # Changelog
 
-## Unreleased
+## v3.12 — 3.12.0 — 2026-12-03
+
+Upgrade: no migration. Every session that shares a ledger holding `codex-cloud` tasks needs 3.12 or later; older
+helpers do not know the executor and refuse its `limits`/`codex_cloud` config keys.
 
 ### Added
+- New executor `codex-cloud` for Codex Cloud tasks (`codex cloud exec/status/diff`, codex-cli 0.160.0), under the same
+  ledger discipline as the others. Config `codex_cloud: {env, attempts, branch, max_file_bytes}`; `assign` refuses a
+  missing `env`. `limits.codex-cloud` (default 1) is its own ledger-only slot count: it never uses a local Codex slot,
+  `codex cloud ...` processes are no longer counted as local Codex, and `keep_busy`/`idle_alert_queued`/`paused` accept it.
+- `assign --executor codex-cloud` composes the brief with `context_files` like `compose`, prints brief-lint findings,
+  requires the brief's pushed bytes on `origin/<branch>` (the `cloud-envelope` check, now shared as
+  `pushed_brief_base`), records the assignment with the fetched base, env, attempts and prompt sha256, then runs
+  `codex cloud exec` itself (the one launch xq makes) and records the task id with the saved raw output and its
+  sha256. An id is submitted once (refused even with `--force`); no single task id or a failed exec is a PROBLEM
+  (exit 1) whose id stays reserved. `--dry-run` prints the exact command and records nothing. `--queued` records backlog.
+- `poll --id` / `poll --executor codex-cloud` run `codex cloud status` (plain `poll` skips it): running, ready
+  (finish done), failed (finish failed); any unclear output is an `unknown`/`unavailable` observation and a PROBLEM,
+  never done. The output parsers are one provisional module (`adapters/codex_cloud_parse.py`) to adjust after the
+  first real run.
+- `codex-cloud-collect --id <id> [--attempt N]` saves the untrusted diff under `.agents/review/codex-cloud/` with its
+  sha256, records its paths, prints `WARN SENSITIVE` (the shared rules) and records problems for symlinks, submodule
+  pointers, unsafe paths, files above `codex_cloud.max_file_bytes` (1 MiB), binary changes without data and empty
+  diffs. It never applies anything.
+- `codex-cloud-apply --id <id> [--worktree <abs>]` re-checks the sha256, refuses recorded problems, and runs
+  `git apply --3way` in a clean worktree at the recorded base (created at `worktree.dir/<id>` or the given path);
+  the result is staged, not committed. `verify` (pass needs `--head`, a clean collected diff and a head past the base;
+  sensitive and scope review as for Codex; maker `codex-cloud` cannot be the reader) and `merge` follow the Codex path.
 - After recording a merge, `merge` attempts to remove that task's worktree through the shared prune
   decision and removal path, with the same JSON receipt format and safety refusals. It skips only the
   idle wait; dirty, protected, kept, busy, unmerged or shared open-task worktrees stay. Branches survive.

@@ -12,7 +12,7 @@ python3 "$xq" status --id parser-tests
 python3 "$xq" status --executor codex --state running --json
 ```
 
-Filters combine. Use `--id` for an exact ledger ID, `--executor` for `codex`, `agy` or `cloud`, and `--state` for `queued`, `running`, `done`, `failed` or `blocked`. The `--open` view lists work still tracked as open for dispatch, review, integration or closure. Omit `--open` to include matching closed tasks.
+Filters combine. Use `--id` for an exact ledger ID, `--executor` for `codex`, `agy`, `cloud` or `codex-cloud`, and `--state` for `queued`, `running`, `done`, `failed` or `blocked`. The `--open` view lists work still tracked as open for dispatch, review, integration or closure. Omit `--open` to include matching closed tasks.
 
 The text output shows the task ID, executor, recorded state, verdict, reader and merge commit. `STALE` marks a running task with an extended gap in recorded activity. `CLOSED` marks an entry retired with `close`. `IMPORTED` marks read-only history added with `xq import` ([adopting](adopting.md)); it never occupies a slot, counts as open or stale, or blocks the Stop hook. A closed job that is still running can occupy a local launch slot until xq records its terminal outcome.
 
@@ -34,6 +34,7 @@ Use the installed helper to run an explicit refresh for the job or executor you 
 | --- | --- | --- |
 | Codex | `xq poll --id parser-tests` or `xq poll --executor codex` | A recorded job via the Codex companion. The query can update its heartbeat or record its terminal result. |
 | agy | `xq poll --id review-parser` or `xq poll --executor agy` | Local bridge queue and result artifacts. Direct delegates may have no observable state before their result is imported or recorded with `finish`. |
+| Codex Cloud | `xq poll --id greet-01` or `xq poll --executor codex-cloud` | `codex cloud status` for the recorded task id (network; plain `poll` skips it). Ready records done; anything unclear is an `unknown` observation, never done. [Codex Cloud](codex-cloud.md#poll) |
 | Claude Code on the web | `xq cloud-collect --branch claude/session` | A report published on the selected Git branch. The report is evidence of a result and needs independent verification. |
 
 `xq poll` without filters keeps its existing behavior of checking Codex and importing agy artifacts. Use `cloud-collect` separately when authorized to fetch the web session's Git branch. Use `agy-sync` for the direct-delegate exit and result procedure. Updates occur when you run the corresponding command. [agy result handling](agy.md) · [Web session collection](cloud.md)
@@ -70,10 +71,10 @@ Add `--json` to the same read-only status command. The top-level object contains
 
 `state` is the recorded task lifecycle. `observation` is the most recent recorded executor observation for this attempt. When present, it contains `source`, `state` and `observed_at`.
 
-- `source` is `codex`, `agy` or `cloud`.
+- `source` is `codex`, `agy`, `cloud` or `codex-cloud`.
 - The observation's `state` is `queued`, `running`, `done`, `failed`, `blocked`, `cancelled`, `unknown`, `unavailable` or `orphaned` (the Codex companion still reports the job running but its worker process has exited). Cloud reports provide terminal observations. `observation: null` means the ledger has no observation for that attempt.
 - `verdict` records the independent review as `pass`, `fixes`, `reject` or `null`. `merged` reports whether the ledger has a merge record.
-- `occupies_slot` accounts for a running Codex or agy assignment, including a closed entry pending terminal evidence.
+- `occupies_slot` accounts for a running Codex, agy or codex-cloud assignment (codex-cloud has its own ledger-only slots), including a closed entry pending terminal evidence.
 - `model` and `effort` appear only for attempts recorded with `assign --model`/`--effort` (additive; absent otherwise). Text status appends them as `model=<m> effort=<e>`.
 - `assigned_at`, `finished_at`, `verified_at` and `merged_at` are the ledger timestamps of the current attempt's
   assign, finish, counted verify and merge events; `verified_by` is the reader of the current verdict and
