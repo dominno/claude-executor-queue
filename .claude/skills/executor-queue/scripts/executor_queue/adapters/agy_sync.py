@@ -11,6 +11,7 @@ from ..core import ledger, paths, util
 from ..core.ledger import executor_observation, snapshot
 from ..core.state import valid_id
 from ..core.util import display_name, fail
+from ..port import runner
 
 
 AGY_STATE_DIR = '.agy-bridge'  # agy-bridge's queue, results and logs in the primary checkout
@@ -225,6 +226,8 @@ def agy_delegate_exit_row(root, known, explicit, out):
         row['result'] = str(result)  # A failed delegate without output delivered nothing to verify.
     else:
         row['summary'] = 'plain delegate exit {}; no output at {}'.format(code, result)
+    if status == 'failed':
+        row['summary'] = runner.failed_log_summary(code=code, logs=[result])
     return tid, row
 
 
@@ -261,13 +264,42 @@ def agy_failed_finish(tid, result, closure):
     refusal = agy_refusal(result)
     if refusal and refusal[0] == 'no':
         # Cancelled or refused before anything reached agy: nothing was delivered to verify.
-        row.update(summary='agy job cancelled/refused before sending: ' + refusal[1],
+        row.update(summary=agy_refusal_summary(result, refusal[1]),
                    not_sent=True, refusal=str(result))
-    elif agy_artifact_exists(result):
-        row.update(summary='agy failed archive; inspect result locally', result=str(result))
     else:
-        row.update(summary='agy failed archive; no result, inspect locally')
+        row['summary'] = agy_failed_summary(result, phase='agy failed archive')
+        if agy_artifact_exists(result):
+            row['result'] = str(result)
     return row
+
+
+def agy_refusal_summary(result, reason):
+    """Keep the refusal phase and diagnostic tail, dropping only the bridge's refusal boilerplate."""
+    log = result.parent.parent / 'logs' / (result.stem + '.log')
+    tail = runner.failure_log_tail(log)
+    if tail is None:
+        tail = runner.failure_log_tail(result) or reason
+        tail = '\n'.join(line for line in tail.splitlines() if line.strip() and
+                         line != AGY_REFUSAL_HEADING and not AGY_REFUSAL_MARKER.fullmatch(line) and
+                         not line.startswith('next:')) or reason
+    prefix = 'agy job cancelled/refused before sending: '
+    return prefix + runner.redact_secrets(tail)[-(2000 - len(prefix)):]
+
+
+def agy_failed_summary(result, header=None, phase='agy failed'):
+    """Only a verified bridge header supplies exit metadata; log/result text supplies diagnostics."""
+    if header is None:
+        try:
+            header = read_agy_header(result, result.stem)
+        except (OSError, ValueError):
+            header = None
+    codes = re.findall(r'^exit_code:[ \t]*([0-9]+)[ \t]*$', header, re.M) if isinstance(header, str) else []
+    code = next((int(code) for code in codes if int(code)), int(codes[-1]) if codes else None)
+    log = result.parent.parent / 'logs' / (result.stem + '.log')
+    diagnostics = re.findall(r'^Bridge diagnostics:\n(.*?)(?=^### Attempt |\Z)', header, re.M | re.S) \
+        if isinstance(header, str) else []
+    return runner.failed_log_summary(code=code, phase=phase, logs=[log] if diagnostics else [log, result],
+                                     stderr='\n'.join(diagnostics).strip())
 
 
 def agy_unfinished_observation(tid, t, header, done, folder, observe):
@@ -336,7 +368,8 @@ def agy_sync_task(root, tid, t, observe, runner_active, notes):
         observe(tid, 'unavailable')
         return None, True
     return dict(event='finish', id=tid, status=status,
-                summary='Unverified agy result: ' + str(result), result=str(result),
+                summary=agy_failed_summary(result, header) if status == 'failed' else 'Unverified agy result: ' + str(result),
+                result=str(result),
                 observation=executor_observation('agy', status), **closure), False
 
 

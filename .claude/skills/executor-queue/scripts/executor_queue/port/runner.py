@@ -1,14 +1,16 @@
 """The process runner (PORT): the one place every external process starts, Git helpers for executor worktrees
 and the live executor process count."""
 
+from collections import deque
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
 
-from ..core import util
+from ..core import paths, util
 from ..core.capacity import parse_meminfo, parse_swapusage, parse_vm_stat
 from ..core.util import display_name, fail, LOCAL_EXECUTOR_LIMITS, short_reason
 from .adapter import ADAPTERS
@@ -179,10 +181,40 @@ def process_sample(pid, command):
     """(pid, first three argv words) for a refusal line; argv is untrusted and may hold secrets."""
     words = []
     for word in command.split()[:3]:
-        if re.search(r'(?i)(token|secret|passw|api[_-]?key|auth)', word) or '=' in word:
-            word = '<redacted>'
-        words.append(short_reason(word, 60))
+        words.append(short_reason(redact_secrets(word), 60))
     return pid, ' '.join(words)
+
+
+def redact_secrets(text):
+    """Share process_sample's conservative redaction with diagnostic lines; redact before truncating."""
+    pattern = r'(?i)(token|secret|passw|api[_-]?key|auth|bearer\s|sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|xox[baprs]-[\w-]+|AKIA[0-9A-Z]{16})'
+    return '\n'.join('<redacted>' if re.search(pattern, line) or '=' in line else line
+                     for line in text.splitlines())
+
+
+def failure_log_tail(path):
+    """Last 20 lines from a regular log, or None; never follow symlinks or block on special files."""
+    try:
+        path = Path(path)
+        if path.name.startswith('.env'):
+            return None
+        with paths.safe_open(path, os.O_RDONLY, 'r', encoding='utf-8', errors='replace') as stream:
+            return ''.join(deque(stream, maxlen=20)).strip() or None
+    except (OSError, ValueError, TypeError, SystemExit):
+        return None
+
+
+def failed_log_summary(*, code=None, phase='failed', logs=(), stderr=''):
+    """Failure metadata plus a redacted diagnostic tail, capped at 2,000 characters, keeping the final error."""
+    heading = 'exit code {}'.format(code) if type(code) is int else 'phase ' + redact_secrets(str(phase or 'failed'))[:200]
+    tail = next((text for text in map(failure_log_tail, logs) if text), None)
+    if tail is None:
+        tail = '\n'.join(stderr.splitlines()[-20:]).strip()
+    if not tail:
+        reason = redact_secrets(', '.join(map(str, logs)) or 'no log path or stderr recorded')
+        return heading + '\nlog unavailable: ' + reason[:1982 - len(heading)]
+    tail = redact_secrets(tail)
+    return heading + '\n' + tail[-(1999 - len(heading)):]
 
 
 def live_process_counts(samples=None):

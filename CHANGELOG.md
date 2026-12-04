@@ -11,6 +11,7 @@
   is older than 48 hours. The hook uses batched Git reads rather than per-task probes; status stays ledger-only.
 - Prune reuses its latest receipt without modifying it when decisions, stuck task IDs and execution context
   are unchanged. Changed plans and removal attempts remain receipted before deletion.
+- Failed companion/agy polls and `finish --status failed` without `--summary` retain the exit code or failure phase and a redacted 20-line log/stderr tail (2,000-character cap), with an explicit `log unavailable` fallback.
 - `codex-cloud-apply` creates a diff-hash branch (`<prefix><id>-<sha12>`, with a numeric suffix if occupied) and
   records it as `cloud_applied_branch`, so applying again in a fresh path after `--recollect` preserves earlier
   worktrees. Failed applies and staged-check refusals remove their fresh worktree and branch; cleanup failures
