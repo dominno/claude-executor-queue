@@ -8,6 +8,7 @@ import time
 from ...adapters import agy_sync
 from ...adapters.agy_sync import AGY_NO_RUNNER
 from ...adapters.cloud import record_cloud_reports, record_envelope, reprint_envelope
+from ...adapters.codex_cloud import write_codex_cloud_smoke
 from ...adapters.codex_cloud_diff import apply_cloud_diff, collect_cloud_diff
 from ...core import ledger
 from ...core.ledger import append, executor_observation, ledger_mutation, snapshot
@@ -173,6 +174,10 @@ def cmd_cloud_collect(a):
 def cmd_codex_cloud_collect(a):
     valid_id(a.id)
     return collect_cloud_diff(ledger.repo_root(), a)
+
+
+def cmd_codex_cloud_smoke(a):
+    return write_codex_cloud_smoke(ledger.repo_root(), a.out)
 
 
 @ledger_mutation
