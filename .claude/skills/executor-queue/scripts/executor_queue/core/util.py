@@ -8,9 +8,12 @@ import re
 WINDOWS = os.name == 'nt'
 
 
-EXECUTORS = ('codex', 'agy', 'cloud')
+EXECUTORS = ('codex', 'agy', 'cloud', 'codex-cloud')
 LOCAL_EXECUTOR_LIMITS = {'codex': 2, 'agy': 1}
-INTEGRATING_EXECUTORS = ('codex', 'cloud')
+# Executors whose running tasks occupy a slot: the local ones (host admission) and remote ones counted from the
+# ledger alone (no load, disk or live-process probe; a remote slot never counts as a local one).
+SLOT_LIMITS = dict(LOCAL_EXECUTOR_LIMITS, **{'codex-cloud': 1})
+INTEGRATING_EXECUTORS = ('codex', 'cloud', 'codex-cloud')
 TASK_STATES = ('queued', 'running', 'done', 'failed', 'blocked')
 OBSERVATION_STATES = TASK_STATES + ('cancelled', 'unknown', 'unavailable', 'orphaned')
 STATUS_DIR = '.agents/cloud-status'

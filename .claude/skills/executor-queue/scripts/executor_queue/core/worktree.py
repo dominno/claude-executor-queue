@@ -1,11 +1,18 @@
 """Sparse worktree selection from brief text and the directories in a pinned Git tree (CORE)."""
 
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 
 from .brief import BRIEF_FIELD_RE, strip_brief_markup
 from .paths import repo_relative
 from .util import fail
+
+
+def task_worktree_target(root, settings, tid):
+    """(path, branch) of a new task worktree: config worktree.dir (default ../<repo>-worktrees) / <id> and
+    worktree.branch_prefix (default codex/) + <id>. Nothing is checked or created here."""
+    directory = Path(settings.get('dir', '../' + root.name + '-worktrees')).expanduser()
+    return (root / directory) / tid, settings.get('branch_prefix', 'codex/') + tid
 
 
 def worktree_relative_path(value):

@@ -1,18 +1,19 @@
 # executor-queue
 
 **executor-queue keeps a written, checkable record of coding work you hand off from Claude Code to another AI agent.**
-The agent can be Codex, the agy reviewer (Google Antigravity through agy-bridge) or Claude Code on the web. You
-launch the agent yourself. The `xq` helper records what was assigned, what came back and who checked it
+The agent can be Codex, Codex Cloud, the agy reviewer (Google Antigravity through agy-bridge) or Claude Code on the
+web. You launch the agent yourself. The `xq` helper records what was assigned, what came back and who checked it
 independently, so delegated work is not lost and is not merged unreviewed. xq never starts agents, sends files,
-commits, pushes or merges.
+commits, pushes or merges, with one exception: `assign --executor codex-cloud --submit` submits the task it has just
+recorded with `codex cloud exec`, because the Codex Cloud task id exists only in that command's output.
 
 If your project's AGENTS.md or CLAUDE.md already defines its own task queue, the skill follows that queue instead.
 
-![You invoke the executor-queue skill in Claude Code or Codex. You start the executor yourself. xq records the work, never launches executors, and keeps an append-only ledger shared by Git worktrees, configured in .agents/config.json.](docs/images/architecture.svg)
+![You invoke the executor-queue skill in Claude Code or Codex. You start the executor yourself. xq records the work, never launches executors except an explicit codex-cloud --submit, and keeps an append-only ledger shared by Git worktrees, configured in .agents/config.json.](docs/images/architecture.svg)
 
 ## Words used here
 
-- **Executor**: the agent that does the work (Codex, agy, or a Claude Code web session).
+- **Executor**: the agent that does the work (Codex, Codex Cloud, agy, or a Claude Code web session).
 - **Lead**: you, or the Claude Code session that delegates the work and later checks it.
 - **Brief**: a Markdown task file in `.agents/briefs/`. It has one `Result:` line and ends with a `## Acceptance`
   section that lists `Files:`, `Checks:` and `Notes:`. [Example](.claude/skills/executor-queue/assets/codex-task.md)
@@ -108,6 +109,16 @@ The files you choose for a review, and the task text, are sent to Google.
 2. Make sure `origin` is configured and you may push the branch that holds the briefs.
 3. Check it: `python3 "$xq" doctor --need cloud`. [Cloud setup and recipes](.claude/skills/executor-queue/references/cloud.md)
 
+### Codex Cloud: a brief run remotely, returned as a diff
+
+1. Install and sign in to the Codex CLI (`npm install -g @openai/codex`, `codex login`) with a ChatGPT account that
+   has Codex Cloud.
+2. In Codex web, connect GitHub and create an environment for the repository: a setup script for the checks'
+   dependencies, restricted internet access and no secrets in environment settings.
+3. Put its id in `.agents/config.json`: `{"codex_cloud": {"env": "<environment id>"}}` (optional `attempts`, `branch`).
+4. Check it: `python3 "$xq" doctor --need codex-cloud`. Codex Cloud sees only the pushed branch and the prompt xq
+   composes. [Codex Cloud setup and flow](.claude/skills/executor-queue/references/codex-cloud.md)
+
 ## Quickstart: one Codex task
 
 You can ask `/executor-queue` to do each step for you. The same steps, run directly, look like this. First
@@ -189,9 +200,11 @@ reviews, queued jobs and worktree reviews are in [agy review recipes](.claude/sk
 | A code change in a separate Git worktree | [Codex](.claude/skills/executor-queue/references/codex.md) | Node.js, an authenticated Codex CLI and the Claude Code Codex plugin. |
 | A review of specific files | [agy-bridge](.claude/skills/executor-queue/references/agy.md) | macOS or Linux, Python 3.9+, an authenticated Google Antigravity CLI and [agy-bridge](https://github.com/dominno/claude-agy-bridge) (installed as a skill or plugin) with queue and verdict support. |
 | A task in a remote Claude Code session | [Claude Code on the web](.claude/skills/executor-queue/references/cloud.md) | A connected repository, a reviewed brief pushed to the approved branch, and the required build tools in the remote environment. |
+| A code change made remotely by Codex, returned as a diff | [Codex Cloud](.claude/skills/executor-queue/references/codex-cloud.md) | An authenticated Codex CLI, a GitHub-connected repository with a Codex Cloud environment (no secrets), and the brief pushed to its branch. |
 
-Check the local prerequisites with `python3 "$xq" doctor --offline --need codex`, replacing `codex` with `agy` or
-`cloud` as needed. Run `preflight` right before each Codex or agy launch.
+Check the local prerequisites with `python3 "$xq" doctor --offline --need codex`, replacing `codex` with `agy`,
+`cloud` or `codex-cloud` as needed. Run `preflight` right before each Codex or agy launch; `assign --executor
+codex-cloud` checks its own `limits.codex-cloud` slots.
 
 ## Follow one task
 
@@ -210,8 +223,9 @@ All commands are `python3 "$xq" <command>`. Use `--help` on any of them for ever
 | --- | --- |
 | Set up | `init` (create `.agents/`, exclude private state) · `doctor` (check tools and auth) · `import` (add an existing JSONL ledger as read-only history) |
 | Plan | `brief-lint` (check a brief's shape) · `compose` (prepend `context_files` to a brief) · `preflight` (check capacity before a launch) |
-| Record | `assign` (a launched or `--queued` task) · `finish` (the actual result) · `cloud-envelope` (record a web batch and print its `/goal` message) |
-| Refresh | `poll` (Codex jobs, agy artifacts; `--wait` blocks) · `agy-sync` (agy delegate results) · `cloud-collect` (web session reports) |
+| Record | `assign` (a launched or `--queued` task; `--submit` submits a codex-cloud task, `--dry-run` previews it) · `finish` (the actual result) · `cloud-envelope` (record a web batch and print its `/goal` message) |
+| Refresh | `poll` (Codex jobs, agy artifacts; codex-cloud only with `--id`/`--executor`; `--wait` blocks) · `agy-sync` (agy delegate results) · `cloud-collect` (web session reports) · `codex-cloud-collect` (save a Codex Cloud diff with its sha256) |
+| Apply | `codex-cloud-apply` (`git apply -3` of a collected diff in a worktree at the recorded base; never commits) |
 | Review | `status` (read the ledger; `--open`, `--json`) · `verify` (record a verdict) · `merge` (record an integration done in Git) |
 | Maintain | `prune` (receipt and dry run; `--execute` removes safe idle worktrees) · `ack` (silence a long healthy job) · `pause` (pause hook checks for an executor) · `close` (retire an entry) · `hook` (Stop hook) |
 
@@ -227,7 +241,7 @@ Policy lives in an optional `.agents/config.json`. Every key has a default, so y
 ```
 
 Keys: `keep_busy`, `paused`, `limits`, `min_free_gb`, `max_load_per_cpu`, `main`, `context_files`, `brief_lint`,
-`scope_check`, `stale_base`, `ledger` and `import_map`. Each one is described in
+`scope_check`, `stale_base`, `ledger`, `import_map` and `codex_cloud`. Each one is described in
 [Configuration](.claude/skills/executor-queue/references/configuration.md).
 
 `prune` configures safe worktree cleanup:
@@ -281,6 +295,9 @@ Automatic cleanup is off unless explicitly enabled, and protects the `--worktree
   instruction, not OS isolation. [Worktree setup](.claude/skills/executor-queue/references/codex.md#tasks)
 - **agy.** The bridge sends the approved nonconfidential files and the task to Google. Inspect the manifest before
   sending, and use a trusted host. [Manifest and result checks](.claude/skills/executor-queue/references/agy.md)
+- **Codex Cloud.** The composed prompt (brief plus `context_files`) goes to OpenAI and the task runs on the pushed
+  repository; keep secrets out of the environment settings. The returned diff is untrusted until you inspect, apply
+  and verify it. [What Codex Cloud sees](.claude/skills/executor-queue/references/codex-cloud.md#what-codex-cloud-sees)
 - **Web sessions.** Track the brief and result status files in Git. Review outgoing commits and confirm the push
   destination before authorizing publication. [Web session setup and push scope](.claude/skills/executor-queue/references/cloud.md)
 
@@ -290,6 +307,7 @@ Automatic cleanup is off unless explicitly enabled, and protects the `--worktree
 - [Codex recipes](.claude/skills/executor-queue/references/codex.md): setup, tasks, preflight, brief lint, declared scope, stale base, context preamble
 - [agy review recipes](.claude/skills/executor-queue/references/agy.md)
 - [Cloud batch recipes](.claude/skills/executor-queue/references/cloud.md)
+- [Codex Cloud tasks](.claude/skills/executor-queue/references/codex-cloud.md)
 - [Task status, states and refresh](.claude/skills/executor-queue/references/job-status.md)
 - [Configuration](.claude/skills/executor-queue/references/configuration.md)
 - [Adopting xq in a project with an existing ledger](.claude/skills/executor-queue/references/adopting.md)

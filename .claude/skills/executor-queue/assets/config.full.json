@@ -3,7 +3,8 @@
   "paused": [],
   "limits": {
     "codex": 2,
-    "agy": 1
+    "agy": 1,
+    "codex-cloud": 1
   },
   "min_free_gb": 5,
   "max_load_per_cpu": 1.0,
@@ -55,5 +56,9 @@
       "retired": "close"
     }
   },
-  "extra_checks_timeout": "20s"
+  "extra_checks_timeout": "20s",
+  "codex_cloud": {
+    "attempts": 1,
+    "max_file_bytes": 1048576
+  }
 }

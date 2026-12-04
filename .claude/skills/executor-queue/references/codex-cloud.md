@@ -1,0 +1,200 @@
+# Codex Cloud tasks (`codex-cloud`)
+
+`xq.py` means the installed helper. `codex-cloud` runs one brief as a [Codex Cloud](https://chatgpt.com/codex) task
+through the Codex CLI (`codex cloud exec`, `status`, `diff`). The result is a diff that the lead collects, inspects,
+applies in a worktree at the recorded base, commits and verifies like any other delivery.
+
+It differs from the other executors in one way: **`assign --submit` submits the task itself**. The Codex Cloud task id
+exists only in the output of the submitting command, so xq records the assignment and a `submit_started` row first
+(the receipts), then runs `codex cloud exec`, saves its raw output and records the task id it finds. Without
+`--submit`, `assign` only records the task as queued backlog and prints the submit command. Every other xq command still only records,
+queries or applies what the lead asks for; nothing is committed, pushed or merged.
+
+| | `codex` | `codex-cloud` | `cloud` |
+| --- | --- | --- | --- |
+| Where it runs | your machine, a Git worktree | Codex Cloud, the pushed GitHub repository | Claude Code on the web |
+| Who starts it | you (companion `task`) | `xq.py assign --submit` (`codex cloud exec`) | you (the `/goal` envelope) |
+| Delivery | a commit in the worktree | a diff you collect and apply | commits on a `claude/` branch |
+| Refresh | `poll` | `poll --id` / `poll --executor codex-cloud` | `cloud-collect` |
+
+## Setup
+
+The owner does these steps once; xq only checks them.
+
+1. Install and sign in to the Codex CLI with a ChatGPT account that has Codex Cloud: `npm install -g @openai/codex`,
+   then `codex login`.
+2. In Codex web, connect GitHub (the Codex connector needs access to this repository) and create an **environment**
+   for the repository:
+   - a **setup script** that installs what the brief's checks need (for example `python -m pip install pytest`);
+   - internet access off, or limited to the package registries the setup needs;
+   - **no secrets** in environment variables or secrets: the agent, and everything the brief makes it run, can read
+     them.
+3. Copy the environment id from Codex web (or the `codex cloud` browser) into the project's `.agents/config.json`:
+
+   ```json
+   {"codex_cloud": {"env": "<environment id>", "attempts": 1, "branch": "main"}, "limits": {"codex-cloud": 1}}
+   ```
+
+   | Key | Default | Meaning |
+   | --- | --- | --- |
+   | `codex_cloud.env` | none (required by `assign`) | Environment id passed as `codex cloud exec --env`. |
+   | `codex_cloud.attempts` | `1` | Best-of-N attempts (`--attempts`), 1 to 4. |
+   | `codex_cloud.branch` | config `main`, else `origin/HEAD` | Branch Codex Cloud runs on (`--branch`); the brief must be pushed there. |
+   | `codex_cloud.max_file_bytes` | `1048576` | `codex-cloud-collect` refuses a file that adds more bytes. |
+   | `limits.codex-cloud` | `1` | Running codex-cloud tasks allowed at once (ledger count; never a local Codex slot). |
+
+4. Check it: `python3 "$xq" doctor --need codex-cloud` probes the environment with
+   `codex cloud list --env <id> --limit 1 --json` (network); add `--offline` for local checks only.
+
+## What Codex Cloud sees
+
+- The **pushed** repository at the branch tip, set up by the environment's setup script. It cannot see local commits
+  that are not pushed, uncommitted or untracked files, ignored files, the xq ledger, or local credentials.
+- The **prompt**: the brief composed with `context_files` exactly as `compose` does (each file between xq
+  delimiters, then the brief). It is sent as the `codex cloud exec` argument, so it leaves your machine; keep it under
+  100000 bytes and keep confidential text out of the brief and context files.
+- Whatever the environment's network policy allows.
+
+Its diff comes back as untrusted text: xq never applies it on its own.
+
+## Flow
+
+```sh
+root=$(git rev-parse --show-toplevel)
+xq="$root/.claude/skills/executor-queue/scripts/xq.py"
+id=greet-01                                   # a fresh id for every submission, retries included
+
+# 1. Brief: one Result:, final ## Acceptance; commit and push it with the user's approval (cloud.md step 2 lists
+#    the outgoing-commit checks).
+python3 "$xq" brief-lint --brief ".agents/briefs/$id.md"
+
+# 2. Preview: the exact codex cloud exec command and the composed prompt file; records and submits nothing.
+python3 "$xq" assign --id "$id" --executor codex-cloud --brief ".agents/briefs/$id.md" --dry-run
+
+# 3. Submit: checks, pins the pushed base, records the assignment and submit_started, then runs codex cloud exec.
+#    (Without --submit, assign records the task as queued and prints this command.)
+python3 "$xq" assign --id "$id" --executor codex-cloud --brief ".agents/briefs/$id.md" --submit
+
+# 4. Refresh (network): running, done (ready), failed, or a PROBLEM for anything unclear.
+python3 "$xq" poll --id "$id" --wait --timeout 9m
+
+# 5. Collect the untrusted diff; inspect it before anything runs.
+python3 "$xq" codex-cloud-collect --id "$id" [--attempt N]
+
+# 6. Apply it in a worktree at the recorded base (staged, not committed).
+python3 "$xq" codex-cloud-apply --id "$id" [--worktree /abs/path]
+
+# 7. Review, run the brief's checks yourself, commit the named files, verify with a different reader.
+wt=$(python3 "$xq" status --id "$id" --field worktree)
+git -C "$wt" diff --cached
+git -C "$wt" commit -m "$id: <summary>"
+python3 "$xq" verify --id "$id" --by <reader> --verdict pass --head "$(git -C "$wt" rev-parse HEAD)" \
+  --evidence '<checks you ran and what they showed>'
+
+# 8. With approval, merge and record it.
+git merge --no-ff "$(git -C "$wt" rev-parse --abbrev-ref HEAD)"
+python3 "$xq" merge --id "$id" --commit "$(git rev-parse HEAD)"
+```
+
+### assign
+
+Submission is explicit: only `assign --submit` contacts Codex Cloud. Without it (or with `--queued`) the task is
+recorded as queued backlog and the exact submit command is printed; promoting a queued task without `--submit` never
+submits it. `--submit --queued` is refused.
+
+Before the ledger lock, `assign --submit` refuses `--worktree`, `--job`, `--prompt`, `--follows` and `--read-only`, a missing
+`codex_cloud.env`, and an id that was ever submitted to Codex Cloud (`--force` does not change that; queued entries
+were never submitted). It fetches `origin/<branch>` and requires the brief there to have the local bytes (the same
+check as `cloud-envelope`), prints brief-lint findings as warnings when the project configures no `brief_lint`, and
+writes the composed prompt to `.agents/review/codex-cloud/<id>.prompt.md`. Under the lock it applies the normal assign
+checks plus the `limits.codex-cloud` slot count, and records `base` (the fetched commit), `branch`, `env`, `attempts`,
+`prompt` and `prompt_sha256`.
+
+Then, under the lock, it checks the task is recorded and unsubmitted and writes a `seen` row with
+`cloud_submit_started` (the receipt that a call is about to happen), and only then runs
+`codex cloud exec --env <env> --attempts <n> --branch <branch> -- <prompt>` with an empty stdin (the prompt's sha256
+is re-checked first; a timeout after 180 s keeps the partial output, so a task id printed before it is still found). It saves stdout, stderr and the exit code to `.agents/review/codex-cloud/<id>.exec.txt`, and records
+`job` (the task id), `cloud_exec_exit`, `cloud_exec_output`, `cloud_exec_sha256` and a short excerpt. That record is
+written even when the task changed meanwhile.
+
+When the output has no single task id, or `exec` exits nonzero, `assign` prints `PROBLEM` and exits 1. A task may
+still exist: look for it with `codex cloud list --env <env>`. Never submit the same id again: record
+`finish --id <id> --status failed --summary "<what happened>"`, close it, and assign a fresh id.
+
+`assign --queued` (or `assign` alone) records backlog; `assign ... --submit` submits it later.
+
+### poll
+
+`poll --id <id>` and `poll --executor codex-cloud` run `codex cloud status -- <task id>` for running tasks and save the
+output to `.agents/review/codex-cloud/<id>.status.txt`. Plain `poll` (no `--id`, no `--executor`) does not contact
+Codex Cloud.
+
+| Status output | Recorded |
+| --- | --- |
+| pending, queued, running, in progress, ... | a `seen` heartbeat when the status text changes |
+| ready, completed, succeeded, done, applied, ... | `finish --status done`: the diff is ready to collect |
+| error, failed, cancelled, ... | `finish --status failed` |
+| anything else, nothing, or conflicting states | observation `unknown` (or `unavailable` on a nonzero exit), `PROBLEM`, exit 1; never done |
+
+Running tasks go stale after 4 hours without a status change, like Codex jobs: `ack --id <id> --hours N`.
+
+### codex-cloud-collect
+
+Runs `codex cloud diff [--attempt N] -- <task id>` for a done task, saves the diff to
+`.agents/review/codex-cloud/<id>.diff` (`<id>.attemptN.diff`) and records its sha256, its changed paths, its problems and its
+sensitive paths. Once a collected diff was applied, collecting again needs `--recollect` (the next pass then needs
+the new diff applied).
+
+**Git is the parser of record.** The exact bytes also go to `git apply --numstat --summary -z -` (which writes
+nothing), and git's reading must agree with xq's: any path git would change that xq did not parse, any parsed path git
+would not change (rename and copy sources aside), any symlink or submodule-pointer mode in whatever form git accepts
+(`0120000`, extra spaces, `20120000`, mode changes), any unsafe path and a diff git cannot parse are problems. Text
+before the first `diff --git` header is a problem too, because git would apply a plain `---`/`+++` patch hidden there. It prints `WARN SENSITIVE` lines for the same rules `cloud-collect` and `verify` use (agent
+instructions, manifests, lockfiles, hooks, CI, `.agents/` files, ...). These are **problems** that block applying:
+symlinks (mode 120000), submodule pointers (mode 160000), absolute paths, `..` or `.git` path parts, a file adding more
+than `codex_cloud.max_file_bytes`, a binary change without patch data, and an empty diff. The diff is never applied
+here; with problems it stays on disk for inspection and the command exits 1.
+
+### codex-cloud-apply
+
+Reads the saved diff once, refuses it unless its sha256 still matches the record, and checks those same bytes again
+(xq's and git's parse). It then creates a **fresh** worktree at the recorded base (`--worktree <absolute path>`, else
+`worktree.dir/<id>`) on branch `worktree.branch_prefix + <id>`: an existing path is refused, and so is the primary
+checkout. It runs `git apply --3way -` there with the hashed bytes on stdin (no second read of the file), hooks and
+fsmonitor disabled, and a 900 s limit. Afterwards `git diff --cached --raw <base>` must show no symlink or submodule
+mode and no path outside the collected diff. Only then is the worktree recorded with `cloud_applied_sha256`. On any
+failure the worktree is left for inspection and nothing is recorded. The result is staged, not committed.
+
+### verify and merge
+
+The maker is `codex-cloud`: `--by` must name another reader (executor names are refused), preferably from another
+model family, for example a Claude reader for this OpenAI-made diff. A pass needs `--head` (the commit you made of the
+applied diff), a clean collected diff that `codex-cloud-apply` applied (`cloud_applied_sha256` equal to the collected
+sha256, with its worktree recorded), and a head that descends from the recorded base and moves past it. It lists
+`WARN SENSITIVE` paths for base..head plus uncommitted, untracked and ignored files in the worktree, and `WARN SCOPE`
+paths outside the brief's `Files:`, exactly as for Codex; `--ack-sensitive` and `--accept-scope` work the same. The
+pass pins its head as the delivery, and `merge` requires that head.
+
+A rejected attempt: `verify --verdict reject`, then `close --reason rejected`; the next attempt is a new brief run under
+a fresh id.
+
+## Provisional parsers
+
+The exact output of `codex cloud exec` and `codex cloud status` (codex-cli 0.160.0) was not observed when this executor
+was written. Both parsers live in `scripts/executor_queue/adapters/codex_cloud_parse.py`:
+
+- task id: a single `/codex/tasks/<id>` link, else a single `task_...` token; none or several distinct ids mean no id;
+- status: a JSON `status` field, `[WORD]` at the start of a line, a `status: word` line, or an output of one or two
+  words, mapped through `CLOUD_STATUS_WORDS`; unknown or conflicting words are `unknown`.
+
+After the first real run, compare the saved `.exec.txt` and `.status.txt` files with these patterns and adjust that
+module (and its tests) if needed.
+
+## Limits
+
+- Codex Cloud runs the branch tip at submission time; xq pins the tip it fetched just before. A push in between can
+  make the diff not apply at the recorded base; `codex-cloud-apply` then reports the `git apply -3` failure.
+- The diff is read as UTF-8 text (invalid bytes replaced): binary files apply only as Git binary patches.
+- xq never runs `codex cloud apply`, which writes into the current checkout.
+- `doctor` cannot confirm what the environment's setup script installs or which secrets it holds; check that in
+  Codex web.

@@ -37,14 +37,21 @@ def reprint_envelope(root, a, ids):
     return 0
 
 
-def pushed_envelope_base(root, path, brief, ids, main):
-    """Fetch main and check the pushed brief matches the local bytes and names every task; returns the base."""
-    base = repo.fetch_branch(main, root)
+def pushed_brief_base(root, path, brief, branch):
+    """Fetch branch from origin and check the brief there has the local bytes; returns the fetched commit (the base a
+    remote executor starts from). Shared by cloud-envelope and codex-cloud."""
+    base = repo.fetch_branch(branch, root)
     remote_blob = runner.run(['git', 'rev-parse', '--verify', base + ':' + brief], cwd=root)
     if remote_blob.returncode:
         fail(brief + ' is not pushed; commit and push it first with user approval')
     if remote_blob.stdout.strip() != runner.git('hash-object', str(path), cwd=root).strip():
         fail('brief differs from pushed bytes; commit and push the exact brief first')
+    return base
+
+
+def pushed_envelope_base(root, path, brief, ids, main):
+    """Fetch main and check the pushed brief matches the local bytes and names every task; returns the base."""
+    base = pushed_brief_base(root, path, brief, main)
     text = runner.git('show', base + ':' + brief, cwd=root)
     for tid in ids:
         if not re.search(r'^## ' + re.escape(tid) + r'\s*$', text, re.M):

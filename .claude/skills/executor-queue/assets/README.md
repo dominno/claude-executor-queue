@@ -12,7 +12,8 @@ relative to the skill directory (`.claude/skills/executor-queue` or `.agents/ski
   no per-task Acceptance, so `brief-lint` and the declared-scope check do not apply to it.
 - `config.json`: copy or merge into the project's `.agents/config.json`; opt-in keep_busy for Codex.
 - `config.full.json`: every config key at its default (sample `main`, `context_files`, `import_map`; the checks
-  that are off unless set, `max_swap_gb`, `min_free_mem_gb`, `idle_block_every` and `extra_checks`, are left out);
+  that are off unless set, `max_swap_gb`, `min_free_mem_gb`, `idle_block_every` and `extra_checks`, are left out,
+  and so are `codex_cloud`'s `env`, which has no default, and `branch`, which defaults to `main`);
   see [Configuration](../references/configuration.md). Copy only the keys you need.
 - `settings.json`: macOS/Linux Stop-hook snippet using `python3`.
 - `settings.windows.json`: Windows Stop-hook snippet for Claude Code with Git Bash using `py -3`.

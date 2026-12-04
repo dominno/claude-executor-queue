@@ -22,6 +22,10 @@ class ExecutorAdapter:
       observes_running_only       poll --wait has nothing to observe once the attempt is not running
       idle_alert_needs_keep_busy  the Stop hook flags this executor idle only when keep_busy names it
       polled                      plain `poll` (no --executor, no --id) refreshes this executor
+      verify_needs_head           a pass always names --head (the Stop hook's hint says so)
+      submits                     `assign --submit` itself submits the task (prepare_assign before the ledger
+                                  lock, submit after the assign is recorded); every other executor is launched by
+                                  the lead
       delivery_label              how a verify refusal names the recorded delivery
       queued_hint                 next step for a queued task ({0} = id), or None for the generic hint
       assign_refusal              why `assign` cannot record this executor, or None
@@ -38,6 +42,10 @@ class ExecutorAdapter:
       launch_suffix(a)                                  text added to assign worktree refusals
       assign_worktree(root, a, known, previous, wt)     (assignment base, primary checkout forced)
       assign_event_fields(root, a)                      extra fields for the assign event
+      prepare_assign(root, a)                           (submits) checks and pins done before the ledger lock
+                                                        (remote fetch, composed prompt); kept on a.prepared
+      submit(root, a, dry_run)                          (submits) submit the recorded task and record its receipt;
+                                                        dry_run prints the exact command and records nothing
       live_process(name, tokens)                        True when a live process is one of this executor's runs
       poll(root, task, stamp, quiet, notes)             refresh one recorded task (poll --id)
       poll_all(root, explicit)                          refresh every recorded task of this executor
@@ -76,6 +84,8 @@ class ExecutorAdapter:
     observes_running_only = False
     idle_alert_needs_keep_busy = False
     polled = False
+    submits = False
+    verify_needs_head = False
     delivery_label = None
     queued_hint = None
     assign_refusal = None
@@ -111,6 +121,14 @@ class ExecutorAdapter:
     @staticmethod
     def assign_event_fields(root, a):
         return {}
+
+    @staticmethod
+    def prepare_assign(root, a):
+        return {}
+
+    @staticmethod
+    def submit(root, a, dry_run=False):
+        return 0
 
     @staticmethod
     def live_process(name, tokens):
