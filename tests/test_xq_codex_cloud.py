@@ -523,6 +523,123 @@ def test_doctor_checks_codex_cloud_offline(c, capsys):
     assert 'MISSING codex_cloud.env' in capsys.readouterr().out
 
 
+@pytest.mark.parametrize('channel', ['stdout', 'stderr'])
+def test_doctor_explains_invisible_workspace_environment(c, capsys, channel):
+    assert c.cli('init') == 0
+    message = 'Error: no cloud environments are available for this workspace\n'
+    c.respond('list', out=message if channel == 'stdout' else '', rc=1,
+              err=message if channel == 'stderr' else '')
+    assert c.cli('doctor', '--need', 'codex-cloud') == 1
+    out = capsys.readouterr().out
+    assert 'MISSING Codex Cloud workspace environments:' in out
+    for fix in ('same workspace', 'codex logout', 'codex login', 'forced_chatgpt_workspace_id',
+                '~/.codex/config.toml', 'owner', 'Publish', 'CODEX_HOME', 'another config',
+                'references/codex-cloud-setup.md'):
+        assert fix in out
+    assert c.calls('list') == [['cloud', 'list', '--env', 'env-demo', '--limit', '1', '--json']]
+
+
+@pytest.mark.parametrize('env', ['ccarenv_b64_example', 'https://chatgpt.com/local/uuid?hostId=local'])
+@pytest.mark.parametrize('offline', [False, True])
+def test_doctor_refuses_instance_ids_and_urls_without_a_cloud_call(c, capsys, env, offline):
+    assert c.cli('init') == 0
+    c.configure(codex_cloud={'env': env})
+    assert c.cli('doctor', '--need', 'codex-cloud', *(['--offline'] if offline else [])) == 1
+    out = capsys.readouterr().out
+    assert 'MISSING codex_cloud.env:' in out
+    assert 'instance id or URL, not an environment id or name' in out
+    assert 'references/codex-cloud-setup.md' in out
+    assert c.calls() == []
+
+
+def test_doctor_accepts_an_environment_name(c, capsys):
+    assert c.cli('init') == 0
+    c.configure(codex_cloud={'env': 'AI Video Studio'})
+    c.respond('list', out='[]')
+    assert c.cli('doctor', '--need', 'codex-cloud') == 0
+    assert 'OK codex_cloud.env: AI Video Studio' in capsys.readouterr().out
+    assert c.calls('list')[0][3] == 'AI Video Studio'
+
+
+@pytest.mark.parametrize('existing_ledger', [False, True])
+def test_smoke_writes_only_a_prompt_with_configured_checks(c, monkeypatch, capsys, existing_ledger):
+    smoke = dict(commands=['python -m pytest --collect-only', 'python --version'],
+                 required_env=['SMOKE_REQUIRED'], forbidden_env_patterns=['_PRIVATE', 'CREDENTIAL'],
+                 reachable_urls=['https://example.invalid/health'], blocked_urls=['https://blocked.invalid/'])
+    c.configure(codex_cloud={'env': 'env-demo', 'smoke': smoke}, ledger='.agents/custom.jsonl')
+    monkeypatch.setenv('SMOKE_REQUIRED', 'secret-value-must-never-appear')
+    ledger = c.repo / '.agents/custom.jsonl'
+    if existing_ledger:
+        ledger.write_bytes(b'')
+    before = {p.relative_to(c.repo): p.read_bytes() for p in (c.repo / '.agents').rglob('*') if p.is_file()}
+    runner = c.xq.module_of('run')
+    real_run = runner.run
+
+    def only_discover_repository(argv, *args, **kwargs):
+        assert argv == ['git', 'rev-parse', '--git-common-dir']
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(runner, 'run', only_discover_repository)
+    assert c.cli('codex-cloud-smoke') == 0
+    output = c.repo / '.agents/review/codex-cloud-smoke.prompt.md'
+    assert capsys.readouterr().out.strip() == str(output)
+    prompt = output.read_text(encoding='utf-8')
+    for items in smoke.values():
+        for item in items:
+            assert item in prompt
+    for rule in ('no edits', 'no commits', 'no pushes', 'no PRs', 'never print variable values',
+                 'PASS/FAIL', 'repository', 'HEAD', 'branch', 'set/missing', 'NAMES',
+                 'any HTTP code', 'no credentials', 'git status --short'):
+        assert rule in prompt
+    assert 'secret-value-must-never-appear' not in prompt
+    assert c.calls() == []
+    after = {p.relative_to(c.repo): p.read_bytes() for p in (c.repo / '.agents').rglob('*') if p.is_file()}
+    del after[output.relative_to(c.repo)]
+    assert after == before
+
+
+def test_smoke_defaults_and_custom_output_need_no_environment(c, capsys):
+    c.configure(codex_cloud={})
+    assert c.cli('codex-cloud-smoke', '--out', 'diagnostics/check.prompt.md') == 0
+    output = c.repo / 'diagnostics/check.prompt.md'
+    assert capsys.readouterr().out.strip() == str(output)
+    prompt = output.read_text(encoding='utf-8')
+    for pattern in ('_API_KEY', '_TOKEN', '_SECRET'):
+        assert pattern in prompt
+    assert 'none beyond git' in prompt and 'expected: none' in prompt
+    assert not (c.repo / '.agents/ledger.jsonl').exists()
+    assert c.calls() == []
+
+
+@pytest.mark.parametrize('smoke', [None, [], 'commands', {'unknown': []}, {'commands': 'python --version'},
+                                  {'required_env': [3]}, {'forbidden_env_patterns': [None]},
+                                  {'reachable_urls': ['http://example.invalid']}, {'blocked_urls': ['https://']},
+                                  {'reachable_urls': ['https://user:pass@example.invalid']},
+                                  {'blocked_urls': ['https://example.invalid/\nheader']},
+                                  {'commands': ['']}, {'required_env': ['\n']}])
+def test_invalid_smoke_config_is_refused(c, smoke):
+    c.configure(codex_cloud={'env': 'env-demo', 'smoke': smoke})
+    with pytest.raises(SystemExit, match=r'invalid .agents/config.json.*smoke'):
+        c.cli('codex-cloud-smoke')
+    assert c.calls() == []
+    assert not (c.repo / '.agents/review').exists()
+
+
+@pytest.mark.parametrize('out', ['.agents/ledger.jsonl', '.agents/config.json', 'src/app.txt'])
+def test_smoke_output_cannot_overwrite_state_or_source(c, out):
+    original = (c.repo / out).read_bytes() if (c.repo / out).exists() else None
+    with pytest.raises(SystemExit, match='--out'):
+        c.cli('codex-cloud-smoke', '--out', out)
+    assert ((c.repo / out).read_bytes() if (c.repo / out).exists() else None) == original
+
+
+def test_smoke_cannot_create_a_configured_committed_ledger(c):
+    c.configure(ledger='history/tasks.jsonl')
+    with pytest.raises(SystemExit, match='--out'):
+        c.cli('codex-cloud-smoke', '--out', 'history/tasks.jsonl')
+    assert not (c.repo / 'history/tasks.jsonl').exists()
+
+
 # --- review fixes (2026-12-04): each test failed before its fix ----------------------------------------------------
 
 def special_mode_diff(header, path='evil', content='/etc/passwd'):

@@ -89,8 +89,10 @@ def config(root):
              'prune: idle_hours/pressure_idle_hours finite nonnegative hours, auto_on_pressure/on_merge boolean, '
              'keep_file/receipt_dir repo-relative paths, keep_if_command command string or argv list; '
              'worktree: dir nonempty path, branch_prefix string, sparse_base null or repo-relative directory list; '
-             'codex_cloud: {{"env": "<environment id>", "attempts": 1-4, "branch": "<branch>", '
-             '"max_file_bytes": positive integer}})'.format('/'.join(SLOT_LIMITS), IMPORT_MAP_SHAPE))
+             'codex_cloud: {{"env": "<environment id or name>", "attempts": 1-4, "branch": "<branch>", '
+             '"max_file_bytes": positive integer, "smoke": commands/required_env/forbidden_env_patterns/'
+             'reachable_urls/blocked_urls lists of strings (URLs: https only, no credentials)}})'.format(
+                 '/'.join(SLOT_LIMITS), IMPORT_MAP_SHAPE))
 
 
 def nonempty_strings(value):
@@ -110,10 +112,13 @@ def check_worktree_config(data):
         raise ValueError()
 
 
-# Codex Cloud environment ids and branches: printable, no option-like leading '-', no whitespace.
+# Branch tokens; environment names may also contain spaces (never control characters or option-like leading '-').
 CODEX_CLOUD_TOKEN_RE = re.compile(r'^[A-Za-z0-9._:/@+=-]{1,200}$')
-CODEX_CLOUD_KEYS = ('env', 'attempts', 'branch', 'max_file_bytes')
+CODEX_CLOUD_KEYS = ('env', 'attempts', 'branch', 'max_file_bytes', 'smoke')
 CODEX_CLOUD_MAX_ATTEMPTS = 4  # Codex Cloud's best-of-N maximum
+CODEX_CLOUD_SMOKE_KEYS = ('commands', 'required_env', 'forbidden_env_patterns', 'reachable_urls', 'blocked_urls')
+CODEX_CLOUD_HTTPS_RE = re.compile(
+    r'https://(?:\[[0-9A-Fa-f:.]+\]|[^/?#:@\\\s\[\]]+)(?::([0-9]{1,5}))?(?:[/?#][^\s]*)?')
 
 
 def check_codex_cloud_config(data):
@@ -122,14 +127,33 @@ def check_codex_cloud_config(data):
     value = data.get('codex_cloud', {})
     if not isinstance(value, dict) or set(value) - set(CODEX_CLOUD_KEYS):
         raise ValueError()
-    for key in ('env', 'branch'):
-        if key in value and not (isinstance(value[key], str) and CODEX_CLOUD_TOKEN_RE.fullmatch(value[key]) and
-                                 not value[key].startswith('-')):
-            raise ValueError()
+    if 'env' in value and not (isinstance(value['env'], str) and 0 < len(value['env']) <= 200 and
+                               value['env'].strip() and value['env'].isprintable() and
+                               not value['env'].startswith('-')):
+        raise ValueError()
+    if 'branch' in value and not (isinstance(value['branch'], str) and
+                                  CODEX_CLOUD_TOKEN_RE.fullmatch(value['branch']) and
+                                  not value['branch'].startswith('-')):
+        raise ValueError()
     if any(key in value and (type(value[key]) is not int or value[key] < 1) for key in ('attempts', 'max_file_bytes')):
         raise ValueError()
     if value.get('attempts', 1) > CODEX_CLOUD_MAX_ATTEMPTS:
         raise ValueError()
+    check_codex_cloud_smoke(value.get('smoke', {}))
+
+
+def check_codex_cloud_smoke(value):
+    """Validate prompt inputs without executing commands, reading environment variables or contacting URLs."""
+    if not isinstance(value, dict) or set(value) - set(CODEX_CLOUD_SMOKE_KEYS):
+        raise ValueError()
+    if any(not nonempty_strings(items) or any('\0' in item for item in items) for items in value.values()):
+        raise ValueError()
+    for key in ('reachable_urls', 'blocked_urls'):
+        for url in value.get(key, []):
+            match = CODEX_CLOUD_HTTPS_RE.fullmatch(url)
+            if (not match or not url.isprintable() or
+                    (match.group(1) is not None and not 1 <= int(match.group(1)) <= 65535)):
+                raise ValueError()
 
 
 def check_brief_config(data):

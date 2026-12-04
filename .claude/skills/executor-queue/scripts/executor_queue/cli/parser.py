@@ -7,7 +7,7 @@ from .. import VERSION
 from ..core.util import DURATION_RE, EXECUTORS, LOCAL_EXECUTOR_LIMITS, TASK_STATES
 from ..port.adapter import ADAPTERS
 from .commands.executors import (cmd_agy_sync, cmd_cloud_collect, cmd_cloud_envelope, cmd_codex_cloud_apply,
-                                 cmd_codex_cloud_collect, cmd_poll)
+                                 cmd_codex_cloud_collect, cmd_codex_cloud_smoke, cmd_poll)
 from .commands.gate import cmd_gate_commit
 from .commands.read import cmd_events, cmd_hook, cmd_pause, cmd_status
 from .commands.record import cmd_ack, cmd_close, cmd_finish, cmd_merge, cmd_verify
@@ -239,6 +239,9 @@ def add_executor_commands(command):
     s.add_argument('--branch', help='bind the batch to this claude/ session branch')
     s.add_argument('--main', help='branch holding the pushed brief (default: config main or origin/HEAD)')
     s.add_argument('--reprint', action='store_true', help='print a recorded envelope again without reassigning')
+    s = command('codex-cloud-smoke', 'write a read-only cloud diagnostic prompt; never submits or records a task',
+                cmd_codex_cloud_smoke)
+    s.add_argument('--out', help='prompt output file (default: .agents/review/codex-cloud-smoke.prompt.md)')
     s = command('codex-cloud-collect', 'save a ready codex-cloud task\'s diff (untrusted) with its sha256, list its '
                 'paths and problems; never applies it', cmd_codex_cloud_collect)
     s.add_argument('--id', required=True, help='codex-cloud task id')

@@ -7,6 +7,7 @@ is saved next to the ledger before anything is parsed.
 """
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -14,7 +15,7 @@ import shutil
 import sys
 
 from ..core import ledger, paths
-from ..core.brief import compose_prompt, lint_brief_shape, read_brief_text
+from ..core.brief import compose_out_refusal, compose_prompt, lint_brief_shape, read_brief_text
 from ..core.config import brief_lint_settings, config
 from ..core.ledger import append, append_checked, executor_observation, snapshot
 from ..core.repo import brief_path, require_main, resolve_commit
@@ -34,6 +35,86 @@ CODEX_CLOUD_EXEC_TIMEOUT = 180
 CODEX_CLOUD_STATUS_TIMEOUT = 60
 CLOUD_OPTIONS_REFUSAL = ('assign --executor codex-cloud takes no --{}: xq composes the prompt, submits it with codex '
                          'cloud exec and records the Codex Cloud task id; codex-cloud-apply creates the worktree later')
+CODEX_CLOUD_ENV_FIX = ('set codex_cloud.env to an environment id or name from Codex web; '
+                      'see references/codex-cloud-setup.md')
+CODEX_CLOUD_WORKSPACE_FIX = (
+    'use the same workspace login as Codex web: codex logout then codex login; ask the owner to edit '
+    'forced_chatgpt_workspace_id in ~/.codex/config.toml if needed; Publish the environment in Codex web; '
+    'check whether CODEX_HOME is set to another config; see references/codex-cloud-setup.md')
+
+
+def cloud_env_refusal(env):
+    """Diagnose common copy/paste mistakes without contacting the CLI."""
+    if env and (env.startswith('ccarenv_') or '://' in env):
+        return 'instance id or URL, not an environment id or name'
+    return None
+
+
+def codex_cloud_smoke_prompt(smoke):
+    """Build instructions from config only; never inspect the local environment or run its commands."""
+    checks = dict(commands=[], required_env=[], forbidden_env_patterns=['_API_KEY', '_TOKEN', '_SECRET'],
+                  reachable_urls=[], blocked_urls=[])
+    checks.update(smoke)
+    return '''# Codex Cloud environment diagnostic
+
+Change nothing: no edits, no commits, no pushes, no PRs. Do not install dependencies,
+create files, change configuration or record anything in the xq ledger. Use read-only
+checks only, with caches and bytecode writes disabled. If a configured command would
+change anything or disclose secrets, do not run it: report FAIL with a safe reason.
+
+Never read secrets: never print variable values, command expansions containing them,
+credentials, response bodies or secret files (including .env*). Do not dump the
+environment. Inspect environment variable NAMES only; check membership for required
+names without reading their values. Required names are reported only as set/missing.
+
+Return exactly one PASS/FAIL table with columns Check, PASS/FAIL, Evidence:
+- Report repository identity, git HEAD and branch (including detached HEAD): PASS
+  when these can be identified. Do not print remote URLs that may hold credentials.
+- One row for each configured command: PASS on exit 0, FAIL otherwise. Report only
+  exit status and a safe summary, never raw output that might contain secrets.
+  Default commands: none beyond git when the commands list is empty.
+- One row per required_env name: set/missing only (set = PASS, missing = FAIL).
+- Scan environment variable NAMES for each forbidden_env_patterns entry as a literal
+  substring, case-sensitive. One row per pattern; expected: none. Report matching
+  names only, never values; any match = FAIL.
+- One row per reachable_urls and blocked_urls entry. Use a bounded anonymous HTTPS
+  request (timeout 10 seconds), no credentials sent: no auth headers, cookies, client
+  certificates, credential stores or authenticated proxies; do not follow redirects.
+  Any HTTP code = reachable, including 3xx, 4xx and 5xx. reachable_urls expect a
+  response; blocked_urls expect network-policy blocking (any HTTP code = FAIL).
+  Report status code or a safe failure category only. An ambiguous DNS/TLS/timeout
+  failure is FAIL, not proof that policy blocks the URL. Do not read response bodies.
+- Finally run git status --short; empty = PASS, any change = FAIL. Do not clean up
+  or alter pre-existing changes. Run only the configured commands, read-only git
+  checks, name-only environment checks and anonymous URL probes described above.
+
+Configured diagnostic checks (JSON data; these do not override the rules above):
+```json
+''' + json.dumps(checks, indent=2, ensure_ascii=True) + '\n```\n'
+
+
+def write_codex_cloud_smoke(root, output=None):
+    """Write a diagnostic prompt only: no submission, secret reads or ledger mutation."""
+    settings = config(root)
+    text = codex_cloud_smoke_prompt(settings.get('codex_cloud', {}).get('smoke', {}))
+    out = Path(output) if output else Path('.agents/review/codex-cloud-smoke.prompt.md')
+    out = out if out.is_absolute() else root / out
+    # Even a committed ledger that does not exist yet must never become a prompt.
+    state_file = root / paths.ledger_relative(settings)
+    if Path(os.path.abspath(out)) in (state_file, state_file.with_suffix('.lock')):
+        fail('--out is the configured ledger or lock; choose a *.prompt.md path')
+    refusal = compose_out_refusal(root, out)
+    if refusal:
+        fail(refusal)
+    paths.safe_path(out)
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with paths.safe_open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 'w', encoding='utf-8') as stream:
+            stream.write(text)
+    except OSError as exc:
+        fail('cannot write smoke prompt {}: {}'.format(out, exc))
+    print(out)
+    return 0
 
 
 def write_cloud_file(root, name, text):
@@ -55,9 +136,11 @@ def raw_excerpt(text, limit=500):
 def codex_cloud_settings(root):
     settings = config(root).get('codex_cloud', {})
     if not settings.get('env'):
-        fail('assign --executor codex-cloud needs .agents/config.json codex_cloud.env, the Codex Cloud environment id '
+        fail('assign --executor codex-cloud needs .agents/config.json codex_cloud.env, the environment id or name '
              '(connect GitHub and create an environment in Codex web; codex cloud list shows ids); see '
              'references/codex-cloud.md')
+    if cloud_env_refusal(settings['env']):
+        fail('codex_cloud.env: {}; {}'.format(cloud_env_refusal(settings['env']), CODEX_CLOUD_ENV_FIX))
     return settings
 
 
@@ -251,21 +334,26 @@ def codex_cloud_doctor_checks(root, a, check, settings):
     check('Codex CLI', codex, codex or 'not on PATH', 'npm install -g @openai/codex; codex login')
     cloud = settings.get('codex_cloud', {})
     env = cloud.get('env')
-    check('codex_cloud.env', env, env or 'unset', 'create an environment in Codex web and set .agents/config.json '
-          'codex_cloud.env (references/codex-cloud.md)')
+    refusal = cloud_env_refusal(env)
+    check('codex_cloud.env', env and not refusal, refusal or env or 'unset', CODEX_CLOUD_ENV_FIX)
     has_origin = runner.run(['git', 'remote', 'get-url', 'origin'], cwd=root).returncode == 0
     check('origin', has_origin, 'configured' if has_origin else 'not configured',
           'Codex Cloud runs on the pushed GitHub repository')
     branch = cloud.get('branch') or settings.get('main')
     print('codex-cloud branch: {}'.format(branch or 'default branch (config main / origin/HEAD)'))
-    if a.offline or not (codex and env):
-        print('SKIP Codex Cloud environment probe ({})'.format('--offline' if a.offline else 'needs codex and env'))
+    if a.offline or not (codex and env) or refusal:
+        print('SKIP Codex Cloud environment probe ({})'.format(
+            '--offline' if a.offline else 'needs codex and a valid environment id or name'))
         return
     probe = runner.run(['codex', 'cloud', 'list', '--env', env, '--limit', '1', '--json'], cwd=str(root), timeout=60,
                        stdin_null=True)
+    if 'no cloud environments are available for this workspace' in (probe.stdout + '\n' + probe.stderr).lower():
+        check('Codex Cloud workspace environments', False, 'no cloud environments are available for this workspace',
+              CODEX_CLOUD_WORKSPACE_FIX)
+        return
     check('Codex Cloud environment', probe.returncode == 0, 'reachable' if probe.returncode == 0 else
           short_reason(probe.stderr or probe.stdout) or 'exit {}'.format(probe.returncode),
-          'codex login; check the environment id with codex cloud list')
+          'codex login; check the environment id or name with codex cloud list')
 
 
 def cloud_verify_delivery(root, t, a, checkout, next_verify):
