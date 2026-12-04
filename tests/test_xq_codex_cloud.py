@@ -34,7 +34,8 @@ snapshot = read('.snapshot')
 if snapshot:
     with open(snapshot, encoding='utf-8') as source, open(os.path.join(folder, name + '.ledger'), 'w') as copy:
         copy.write(source.read())
-sys.stdout.write(read('.out'))
+output = os.path.join(folder, name + '.out')
+sys.stdout.buffer.write(open(output, 'rb').read() if os.path.exists(output) else b'')
 sys.stdout.flush()
 sys.stderr.write(read('.err'))
 sys.stderr.flush()
@@ -493,7 +494,9 @@ def test_apply_uses_the_configured_worktree_location(c, tmp_path):
     assert c.cli('codex-cloud-apply', '--id', 'greet') == 0
     wt = (tmp_path / 'trees/greet').resolve()
     assert c.state()['worktree'] == str(wt)
-    assert c.git('rev-parse', '--abbrev-ref', 'HEAD', cwd=wt) == 'cloud/greet'
+    branch = 'cloud/greet-' + c.state()['cloud_diff_sha256'][:12]
+    assert c.git('rev-parse', '--abbrev-ref', 'HEAD', cwd=wt) == branch
+    assert c.state()['cloud_applied_branch'] == branch
 
 
 def test_pass_needs_a_clean_collected_diff(c, tmp_path):
@@ -593,10 +596,10 @@ def test_i2_apply_uses_the_hashed_bytes(c, tmp_path, monkeypatch):
     module = c.xq.module_of('apply_target')
     real = module.apply_target
 
-    def swapping(root, a, base):
+    def swapping(root, a, base, digest):
         saved = c.repo / c.state()['cloud_diff']
         saved.write_text(saved.read_text(encoding='utf-8').replace('hello', 'pwned'), encoding='utf-8')
-        return real(root, a, base)
+        return real(root, a, base, digest)
 
     monkeypatch.setattr(module, 'apply_target', swapping)
     wt = tmp_path / 'wt'
@@ -702,3 +705,159 @@ def test_d2_attempts_are_capped_at_four(c):
     c.configure(codex_cloud={'env': 'env-demo', 'attempts': 5})
     with pytest.raises(SystemExit, match='invalid .agents/config.json'):
         c.cli('status')
+
+
+# --- reapply and second review regressions -----------------------------------------------------------------------
+
+@pytest.mark.parametrize('greeting', ['hello', 'hello again'], ids=['same-diff', 'changed-diff'])
+def test_apply_after_recollect_preserves_previous_worktree(c, tmp_path, greeting):
+    c.launched()
+    c.respond('diff', out=c.make_diff({'src/greet.txt': 'hello\n'}))
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 0
+    first = tmp_path / 'first'
+    assert c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(first)) == 0
+    first_sha = c.state()['cloud_applied_sha256']
+    first_branch = c.git('branch', '--show-current', cwd=first)
+    diff = c.make_diff({'src/greet.txt': greeting + '\n'})
+    c.respond('diff', out=diff)
+    assert c.cli('codex-cloud-collect', '--id', 'greet', '--recollect') == 0
+    if greeting != 'hello':
+        assert c.state()['cloud_diff_sha256'] != first_sha
+        c.git('commit', '-q', '-m', 'first delivery', cwd=first)
+        with pytest.raises(SystemExit, match='collected diff.*not the one'):
+            c.cli('verify', '--id', 'greet', '--by', 'reader', '--verdict', 'pass', '--head',
+                  c.git('rev-parse', 'HEAD', cwd=first), '--evidence', 'old diff')
+    second = tmp_path / 'second'
+    assert c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(second)) == 0
+    branch = c.git('branch', '--show-current', cwd=second)
+    assert branch != first_branch
+    assert branch.startswith('codex/greet-' + hashlib.sha256(diff.encode()).hexdigest()[:12])
+    assert c.state()['cloud_applied_branch'] == branch
+    assert c.state()['cloud_applied_sha256'] == c.state()['cloud_diff_sha256']
+    assert (first / 'src/greet.txt').read_text() == 'hello\n'
+    assert (second / 'src/greet.txt').read_text() == greeting + '\n'
+    assert c.git('rev-parse', 'HEAD', cwd=second) == c.base
+
+
+@pytest.mark.parametrize('refusal', ['git-apply', 'staged-symlink', 'staged-error'])
+def test_refused_apply_removes_worktree_and_branch_and_can_retry(c, tmp_path, monkeypatch, refusal):
+    c.launched()
+    c.respond('diff', out=c.make_diff({'src/greet.txt': 'hello\n'}))
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 0
+    module = c.xq.module_of('apply_cloud_diff')
+    wt = tmp_path / 'refused'
+    before = c.git('for-each-ref', 'refs/heads/')
+    with monkeypatch.context() as patch:
+        if refusal == 'git-apply':
+            real = module.runner.run_input
+
+            def failing(argv, *args, **kwargs):
+                if '--3way' in argv:
+                    return subprocess.CompletedProcess(argv, 1, '', 'simulated apply conflict')
+                return real(argv, *args, **kwargs)
+
+            patch.setattr(module.runner, 'run_input', failing)
+        else:
+            def refusing(checkout, base, allowed):
+                os.symlink('/etc/passwd', str(Path(checkout) / 'refused-link'))
+                if refusal == 'staged-error':
+                    raise SystemExit('simulated staged check failure')
+                return ['refused-link: staged as a symlink']
+
+            patch.setattr(module, 'staged_problems', refusing)
+        with pytest.raises(SystemExit):
+            c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(wt))
+    assert not wt.exists()
+    assert str(wt) not in c.git('worktree', 'list', '--porcelain')
+    assert c.git('for-each-ref', 'refs/heads/') == before
+    assert not c.state().get('cloud_applied_sha256')
+    assert c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(wt)) == 0
+
+
+@pytest.mark.parametrize('alias', [False, True], ids=['direct', 'symlink-parent'])
+def test_apply_refuses_paths_under_primary_checkout(c, tmp_path, alias):
+    c.launched()
+    c.respond('diff', out=c.make_diff({'src/greet.txt': 'hello\n'}))
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 0
+    parent = c.repo
+    if alias:
+        parent = tmp_path / 'alias'
+        parent.symlink_to(c.repo, target_is_directory=True)
+    before = c.git('for-each-ref', 'refs/heads/')
+    with pytest.raises(SystemExit, match='primary checkout'):
+        c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(parent / 'missing/nested'))
+    assert not (c.repo / 'missing').exists()
+    assert c.git('for-each-ref', 'refs/heads/') == before
+
+
+def test_collect_sums_repeated_sections_per_path(c):
+    c.launched()
+    section = ('diff --git a/src/big.txt b/src/big.txt\nnew file mode 100644\n--- /dev/null\n'
+               '+++ b/src/big.txt\n@@ -0,0 +1 @@\n+' + 'x' * (600 * 1024 - 1) + '\n')
+    assert c.xq.inspect_cloud_diff(section, 1 << 20)['problems'] == []
+    # Separate paths each below the cap remain accepted.
+    assert c.xq.inspect_cloud_diff(section + section.replace('big.txt', 'other.txt'), 1 << 20)['problems'] == []
+    c.respond('diff', out=section * 2)
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 1
+    assert any('src/big.txt: 1228800 bytes added' in p for p in c.state()['cloud_diff_problems'])
+    with pytest.raises(SystemExit, match='problem'):
+        c.cli('codex-cloud-apply', '--id', 'greet')
+
+
+@pytest.mark.parametrize('payload', [b'hello\r\n', b'hello\rworld\n', b'\xff\n'], ids=['crlf', 'cr', 'non-utf8'])
+def test_collect_and_apply_preserve_diff_bytes(c, tmp_path, payload):
+    c.launched()
+    data = (b'diff --git a/src/greet.txt b/src/greet.txt\nnew file mode 100644\n--- /dev/null\n'
+            b'+++ b/src/greet.txt\n@@ -0,0 +1 @@\n+' + payload)
+    (c.fake_dir / 'diff.out').write_bytes(data)
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 0
+    task = c.state()
+    assert (c.repo / task['cloud_diff']).read_bytes() == data
+    assert task['cloud_diff_sha256'] == hashlib.sha256(data).hexdigest()
+    wt = tmp_path / 'wt'
+    assert c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(wt)) == 0
+    assert (wt / 'src/greet.txt').read_bytes() == payload
+
+
+@pytest.mark.parametrize('failed_step', ['remove', 'branch'])
+def test_refused_apply_records_cleanup_failures(c, tmp_path, monkeypatch, failed_step):
+    c.launched()
+    c.respond('diff', out=c.make_diff({'src/greet.txt': 'hello\n'}))
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 0
+    module = c.xq.module_of('apply_cloud_diff')
+    wt = tmp_path / 'refused'
+    real = module.runner.run
+
+    def failing(argv, *args, **kwargs):
+        command = ['worktree', 'remove'] if failed_step == 'remove' else ['branch', '-D']
+        if any(argv[i:i + 2] == command for i in range(len(argv) - 1)):
+            return subprocess.CompletedProcess(argv, 1, '', 'simulated cleanup failure')
+        return real(argv, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, 'staged_problems', lambda *args: ['simulated staged refusal'])
+        patch.setattr(module.runner, 'run', failing)
+        with pytest.raises(SystemExit, match='simulated staged refusal'):
+            c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(wt))
+    task = c.state()
+    assert task['worktree'] == str(wt.resolve())
+    assert task['cloud_apply_cleanup']['branch'].startswith('codex/greet-' + task['cloud_diff_sha256'][:12])
+    assert 'simulated cleanup failure' in task['cloud_apply_cleanup']['error']
+    assert not task.get('cloud_applied_sha256')
+    assert c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(tmp_path / 'retry')) == 0
+
+
+@pytest.mark.parametrize('failure', ['timeout', 'start'])
+def test_byte_capture_keeps_output_bytes_on_errors(monkeypatch, failure):
+    runner = load_xq().module_of('run')
+
+    def failing(*args, **kwargs):
+        if failure == 'timeout':
+            raise subprocess.TimeoutExpired(['codex'], 1, output=b'partial\r\n', stderr=b'error\r\n')
+        raise OSError('cannot start')
+
+    monkeypatch.setattr(runner.subprocess, 'run', failing)
+    result = runner.run_bytes(['codex'], timeout=1)
+    assert result.returncode == 1
+    assert result.stdout == (b'partial\r\n' if failure == 'timeout' else b'')
+    assert isinstance(result.stderr, str) and result.stderr

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- `codex-cloud-apply` creates a diff-hash branch (`<prefix><id>-<sha12>`, with a numeric suffix if occupied) and
+  records it as `cloud_applied_branch`, so applying again in a fresh path after `--recollect` preserves earlier
+  worktrees. Failed applies and staged-check refusals remove their fresh worktree and branch; cleanup failures
+  record the remaining path, branch and error in a `seen` row.
+- Codex Cloud apply refuses paths beneath the primary checkout, including through symlinked parents. Collection
+  sums added bytes across all diff sections for each path and saves the exact stdout bytes, preserving CRLF, CR
+  and non-UTF-8 content through hashing, inspection and apply.
+
 ## v3.12 — 3.12.0 — 2026-12-03
 
 Upgrade: no migration. Every session that shares a ledger holding `codex-cloud` tasks needs 3.12 or later; older
