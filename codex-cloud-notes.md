@@ -97,7 +97,7 @@ git add ".agents/briefs/$id.md" && git commit -m "Brief $id"
 git log --stat origin/main..HEAD                            # inspect outgoing commits; push only with the owner's go
 git push origin main
 python3 "$xq" assign --id "$id" --executor codex-cloud --brief ".agents/briefs/$id.md" --dry-run
-python3 "$xq" assign --id "$id" --executor codex-cloud --brief ".agents/briefs/$id.md"
+python3 "$xq" assign --id "$id" --executor codex-cloud --brief ".agents/briefs/$id.md" --submit
 cat ".agents/review/codex-cloud/$id.exec.txt"               # compare with the parser's assumptions
 python3 "$xq" poll --id "$id" --wait --timeout 9m           # repeat on exit 3
 cat ".agents/review/codex-cloud/$id.status.txt"
@@ -133,8 +133,60 @@ python3 "$xq" merge --id "$id" --commit "$(git rev-parse HEAD)"
 
 1. The exec and status output formats (see above). After the pilot, adjust `codex_cloud_parse.py` if needed.
 2. Can `codex cloud exec` read QUERY from stdin? That would lift the 100000-byte argv cap. `--help` does not say.
-3. `assign` runs `codex cloud exec` itself. This is the one exception to "xq never starts agents" and is named in the
-   README and `--help`. Does the owner prefer that, or a separate `codex-cloud-submit` command?
+3. (Decided by the lead in the review round, D1: submission needs an explicit `assign --submit`.)
 4. The default `limits.codex-cloud` is 1. Should it be higher once the pilot passes?
-5. The Stop hook's verify hint prints `[--head <sha> for Codex]` for codex-cloud tasks. A codex-cloud pass also needs
-   `--head` (the refusal names it). The hint text is unchanged.
+5. (Fixed in the review round, I5: the hint now says `--head <sha>`.)
+6. If `codex cloud diff` prints a banner before the first `diff --git`, collect now refuses it (B2). The pilot shows
+   whether that happens. If it does, strip a known banner explicitly rather than accepting any preamble.
+
+## Review fixes (2026-12-04)
+
+An independent review returned "fix first". Its probes (`scratchpad/cc-review/tests/test_probe_review.py`) were
+turned into real tests in the "review fixes" section of `tests/test_xq_codex_cloud.py`.
+
+**Red run first.** At f1d3a6e, before any fix, `tests/test_xq_codex_cloud.py` gave **47 failed, 31 passed**. All
+24 new review-fix tests failed. The other 23 failures were existing tests now passing the D1 flag `--submit`, which
+that version did not know.
+
+- **B1, symlinks and submodule pointers passed collect.** Git is now the parser of record:
+  `git apply --numstat --summary -z -` runs on the exact bytes and writes nothing (`git_patch_findings`). Any mode
+  whose file-type bits are 120000 or 160000 in git's summary is a problem, in every form git accepts: `0120000`, two
+  spaces, a trailing space, `20120000`, a mode change. So is an unsafe path or an unparsable diff. Git's path set must
+  match xq's: a path git would change that xq did not parse is a problem, and so is the reverse, except rename and
+  copy sources (git's numstat names only the new path). After applying, `git diff --cached --raw -z --no-renames
+  <base>` in the new worktree must show no symlink or submodule mode and no path outside the collected set
+  (`staged_problems`); otherwise apply fails and records nothing. Tests: 9 variants (4 symlink, 4 submodule, 1 mode
+  change), plus a test that defeats both parsers by monkeypatching and still fails at the staged check.
+- **B2, a plain ---/+++ section before the first `diff --git` was ignored.** The path-set comparison closes it, and
+  any non-blank text before the first `diff --git` header is now a problem. Tests: hidden section and preamble.
+- **I1.** `codex-cloud-apply` refuses the primary checkout (`same_worktree`) with an explicit message.
+- **I2, time-of-check/time-of-use.** The diff is read once, hashed and checked by both parsers. The same bytes go to
+  `git apply --3way -` on stdin through the new `runner.run_input` (exact bytes, no newline translation); the file is
+  never read again. The test swaps the file after the hash; the applied content stays the hashed one.
+- **I3.** A non-forced pass needs `cloud_applied_sha256 == cloud_diff_sha256` and a recorded worktree, as well as the
+  head past the base. Collect refuses once a diff was applied unless `--recollect` is given.
+- **I4.** `node codex.js <cloud|login|status|...>` gets the same `CODEX_NON_TASK` exclusions as the `codex`
+  executable. This also fixes the older `codex.js login` miscount; a bare `node codex.js` still counts.
+- **I5.** A new adapter capability, `verify_needs_head` (true for codex-cloud). The Stop hook prints ` --head <sha>`
+  for it.
+- **D1.** Submission is explicit. `assign --executor codex-cloud --submit` submits. Without `--submit` (or with
+  `--queued`) the task is recorded as queued and the exact submit command is printed; promotion never submits
+  implicitly. `--submit --queued` is refused, and `--submit`/`--dry-run` on other executors are refused. Before exec,
+  `start_submission` checks under the ledger lock that the task is recorded and unsubmitted and appends a `seen` row
+  with `cloud_submit_started` (receipt first; the test snapshots the ledger inside the fake exec). README, `--help`,
+  SKILL.md, references/codex-cloud.md and the leftover "never launches" text (docs/images/architecture.svg title and
+  text, references/codex.md, the README image alt text) are updated.
+- **D2.** `runner.run` keeps the partial stdout/stderr on a timeout (a task id printed before a hang is still
+  recorded, as a PROBLEM). Every `codex cloud` call gets an empty stdin (`stdin_null=True`). `status` and `diff` pass
+  `--` before the task id, and the parser refuses ids starting with `-`. `codex_cloud.attempts` is capped at 4.
+  `git apply` gets 900 s and runs only in a fresh worktree xq creates: an existing path is refused, and on failure
+  that worktree is reported and kept for inspection, never the main checkout.
+
+Probe `test_force_by_executor_name` (a `verify --force` naming an executor) is existing, documented behaviour for
+every executor ("executor names require recorded `--force`"), so it is unchanged.
+
+**After the fixes:** `tests/test_xq_codex_cloud.py` has 87 tests, all passing. The full suite
+(`PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests`) gave **1186 passed in 1050 s**,
+including the architecture tests (layers, function and module size, unique names) and the layout tests (SKILL.md is
+124 lines). `git diff --check` is clean. Still not run: real `codex cloud` calls, the Skills CLI smoke test and the
+Windows job.

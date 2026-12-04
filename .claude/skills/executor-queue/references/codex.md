@@ -334,7 +334,8 @@ companion will use and warns when `CLAUDE_PLUGIN_DATA` is unset.
 
 ## Launch preflight
 
-xq never launches executors. The lead must run `xq.py preflight --executor codex|agy`
+xq never launches Codex or agy (only `assign --executor codex-cloud --submit` submits a Codex Cloud task; see
+[Codex Cloud tasks](codex-cloud.md)). The lead must run `xq.py preflight --executor codex|agy`
 immediately before each launch, and wait/reconcile when it exits nonzero. Run it before
 agy `queue run` or `delegate` too. For agy, run preflight before recording a running
 assignment; otherwise that assignment itself uses a slot. Queued assignments use no slot.
@@ -490,7 +491,7 @@ only to executors whose delivery is a worktree commit.
 
 ## Context preamble
 
-xq never launches executors, but it can build the prompt the lead launches. Configure project files to prepend:
+xq never launches a Codex task, but it can build the prompt the lead launches. Configure project files to prepend:
 
 ```json
 {"context_files": ["AGENTS.md", "docs/CONTEXT.md"]}

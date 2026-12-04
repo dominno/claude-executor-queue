@@ -4,12 +4,12 @@
 The agent can be Codex, Codex Cloud, the agy reviewer (Google Antigravity through agy-bridge) or Claude Code on the
 web. You launch the agent yourself. The `xq` helper records what was assigned, what came back and who checked it
 independently, so delegated work is not lost and is not merged unreviewed. xq never starts agents, sends files,
-commits, pushes or merges, with one exception: `assign --executor codex-cloud` submits the task it has just recorded
-with `codex cloud exec`, because the Codex Cloud task id exists only in that command's output.
+commits, pushes or merges, with one exception: `assign --executor codex-cloud --submit` submits the task it has just
+recorded with `codex cloud exec`, because the Codex Cloud task id exists only in that command's output.
 
 If your project's AGENTS.md or CLAUDE.md already defines its own task queue, the skill follows that queue instead.
 
-![You invoke the executor-queue skill in Claude Code or Codex. You start the executor yourself. xq records the work, never launches executors, and keeps an append-only ledger shared by Git worktrees, configured in .agents/config.json.](docs/images/architecture.svg)
+![You invoke the executor-queue skill in Claude Code or Codex. You start the executor yourself. xq records the work, never launches executors except an explicit codex-cloud --submit, and keeps an append-only ledger shared by Git worktrees, configured in .agents/config.json.](docs/images/architecture.svg)
 
 ## Words used here
 
@@ -223,7 +223,7 @@ All commands are `python3 "$xq" <command>`. Use `--help` on any of them for ever
 | --- | --- |
 | Set up | `init` (create `.agents/`, exclude private state) · `doctor` (check tools and auth) · `import` (add an existing JSONL ledger as read-only history) |
 | Plan | `brief-lint` (check a brief's shape) · `compose` (prepend `context_files` to a brief) · `preflight` (check capacity before a launch) |
-| Record | `assign` (a launched or `--queued` task; submits a codex-cloud task, `--dry-run` previews it) · `finish` (the actual result) · `cloud-envelope` (record a web batch and print its `/goal` message) |
+| Record | `assign` (a launched or `--queued` task; `--submit` submits a codex-cloud task, `--dry-run` previews it) · `finish` (the actual result) · `cloud-envelope` (record a web batch and print its `/goal` message) |
 | Refresh | `poll` (Codex jobs, agy artifacts; codex-cloud only with `--id`/`--executor`; `--wait` blocks) · `agy-sync` (agy delegate results) · `cloud-collect` (web session reports) · `codex-cloud-collect` (save a Codex Cloud diff with its sha256) |
 | Apply | `codex-cloud-apply` (`git apply -3` of a collected diff in a worktree at the recorded base; never commits) |
 | Review | `status` (read the ledger; `--open`, `--json`) · `verify` (record a verdict) · `merge` (record an integration done in Git) |
