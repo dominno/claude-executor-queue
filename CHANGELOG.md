@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+- A project-neutral [Codex Cloud environment setup guide](.claude/skills/executor-queue/references/codex-cloud-setup.md)
+  covers dependency pinning, network and secrets policy, publishing, web diagnostics, xq configuration and troubleshooting.
+
 ### Fixed
 - `verify --verdict superseded --by <merged-task-id>` closes finished `fixes`/`reject` tasks with one
   `close` event while preserving their review verdict; no evidence flag is required for this verdict.

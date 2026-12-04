@@ -19,7 +19,8 @@ queries or applies what the lead asks for; nothing is committed, pushed or merge
 
 ## Setup
 
-The owner does these steps once; xq only checks them.
+The owner does these steps once; xq only checks them. Follow the complete
+[environment setup guide](codex-cloud-setup.md), including publishing and the web diagnostic, before wiring xq.
 
 1. Install and sign in to the Codex CLI with a ChatGPT account that has Codex Cloud: `npm install -g @openai/codex`,
    then `codex login`.
@@ -27,9 +28,9 @@ The owner does these steps once; xq only checks them.
    for the repository:
    - a **setup script** that installs what the brief's checks need (for example `python -m pip install pytest`);
    - internet access off, or limited to the package registries the setup needs;
-   - **no secrets** in environment variables or secrets: the agent, and everything the brief makes it run, can read
-     them.
-3. Copy the environment id from Codex web (or the `codex cloud` browser) into the project's `.agents/config.json`:
+   - **no secrets by default**; follow the [variables and secrets policy](codex-cloud-setup.md#variables-and-secrets)
+     for narrowly scoped exceptions and non-secret path variables.
+3. Copy the published environment name or id from Codex web into the project's `.agents/config.json`:
 
    ```json
    {"codex_cloud": {"env": "<environment id>", "attempts": 1, "branch": "main"}, "limits": {"codex-cloud": 1}}
@@ -37,7 +38,7 @@ The owner does these steps once; xq only checks them.
 
    | Key | Default | Meaning |
    | --- | --- | --- |
-   | `codex_cloud.env` | none (required by `assign`) | Environment id passed as `codex cloud exec --env`. |
+   | `codex_cloud.env` | none (required by `assign`) | Environment name or id passed as `codex cloud exec --env`. |
    | `codex_cloud.attempts` | `1` | Best-of-N attempts (`--attempts`), 1 to 4. |
    | `codex_cloud.branch` | config `main`, else `origin/HEAD` | Branch Codex Cloud runs on (`--branch`); the brief must be pushed there. |
    | `codex_cloud.max_file_bytes` | `1048576` | `codex-cloud-collect` refuses a file that adds more bytes. |
