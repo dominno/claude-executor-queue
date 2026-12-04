@@ -17,6 +17,7 @@ from ...core.util import (display_name, duration_seconds, EXECUTORS, fail, LOCAL
                           SLOT_LIMITS, WINDOWS)
 from ...port.adapter import adapter_for, ADAPTERS
 from ...port import runner
+from .maintenance import stuck_tasks
 
 
 @ledger_mutation
@@ -151,6 +152,9 @@ def cmd_hook(a):
     if unverified:
         problems.append('finished but not verified: ' + ', '.join(unverified[:8]))
     data = config(root)
+    stuck = stuck_tasks(root, tasks, data)
+    if stuck:
+        problems.append('stuck tasks: ' + ', '.join(stuck[:8]) + '; reconcile superseded work or review prune')
     ready = []
     idle = idle_problems(root, all_tasks, tasks, data, ready)
     old = [t['id'] for t in tasks if t.get('executor') not in data.get('paused', []) and stale(t, a.stale_hours)]

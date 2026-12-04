@@ -83,9 +83,32 @@ def replaced_delivery(root, t, a, adapter, head, delivery):
     return recorded_head
 
 
+def close_superseded(root, a, task):
+    """Record one close decision, preserving the review that the replacement resolves."""
+    if task.get('verdict') not in ('fixes', 'reject'):
+        fail('superseded needs a fixes/reject verdict on ' + a.id)
+    target = a.by.strip()
+    valid_id(target)
+    if target.casefold() == a.id.casefold():
+        fail('superseded-by target cannot be {} itself'.format(a.id))
+    replacement = ledger.state(root).get(target)
+    if replacement is None:
+        fail('superseding task "{}" is not in the ledger'.format(target))
+    if not replacement.get('merged'):
+        fail('superseding task "{}" must be merged first'.format(target))
+    if a.head or a.ack_sensitive or a.accept_scope is not None:
+        fail('superseded does not accept --head, --ack-sensitive or --accept-scope')
+    reason = 'superseded-by:' + target
+    adapter_for(task.get('executor')).close_guard(root, a, reason)
+    append(root, dict(event='close', id=a.id, reason=reason, force=a.force))
+    return 0
+
+
 @ledger_mutation(git_free_read_only=True)
 def cmd_verify(a, root):
     t = require_task(root, a, ('done', 'failed', 'blocked'), 'verify')
+    if a.verdict == 'superseded':
+        return close_superseded(root, a, t)
     reader, evidence = check_verify_request(a, t)
     event = dict(event='verify', id=a.id, by=reader, verdict=a.verdict, evidence=evidence[:8000], force=a.force)
     if t.get('read_only'):

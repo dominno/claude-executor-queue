@@ -161,11 +161,11 @@ def add_record_commands(command, task_id, force):
     s = command('verify', 'record a reader verdict on finished work (read-only runs need no head)', cmd_verify)
     s.add_argument('--id', required=True, help=task_id)
     s.add_argument('--force', action='store_true', help=force)
-    s.add_argument('--by', required=True, help='reader who checked the work (not an executor name)')
-    s.add_argument('--verdict', required=True, choices=('pass', 'fixes', 'reject'),
-                   help='pass needs a done task; fixes/reject never touch the worktree')
+    s.add_argument('--by', required=True, help='reader who checked the work; superseded: merged replacement task id')
+    s.add_argument('--verdict', required=True, choices=('pass', 'fixes', 'reject', 'superseded'),
+                   help='pass needs a done task; superseded closes fixes/reject work replaced by a merged task')
     s.add_argument('--head', help='Codex: the reviewed, committed worktree commit (required for pass)')
-    s.add_argument('--evidence', required=True, help='checks actually run and what they showed')
+    s.add_argument('--evidence', default='', help='checks actually run and what they showed (required except superseded)')
     s.add_argument('--ack-sensitive', action='store_true',
                    help='Codex pass: confirm you inspected the listed SENSITIVE paths (agent, hook, CI, manifest, '
                         'symlink changes); recorded in the ledger')
