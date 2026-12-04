@@ -43,11 +43,12 @@ def timed_out(argv, exc):
                                        stderr + ('\n' if stderr else '') + str(exc))
 
 
-def run(argv, cwd=None, timeout=30, env=None, stdin_null=False):
+def run(argv, cwd=None, timeout=30, env=None, stdin_null=False, input=None):
     """Run to completion and capture text output; a start failure or timeout is exit 1 with the error as stderr (a
-    timeout keeps the partial output). stdin_null gives the process an empty stdin instead of xq's own."""
+    timeout keeps the partial output). stdin_null gives the process an empty stdin instead of xq's own; input passes text
+    on stdin."""
     env = process_env(argv, env)
-    options = {'stdin': subprocess.DEVNULL} if stdin_null else {}
+    options = {'input': input} if input is not None else {'stdin': subprocess.DEVNULL} if stdin_null else {}
     try:
         return subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', timeout=timeout, env=env, **options)
