@@ -27,6 +27,7 @@ Write `.agents/briefs/<id>.md`: goal, allowed input/output files, checks, forbid
 IDs: 1–120 ASCII letters/digits/dot/underscore/hyphen, starting with a letter/digit; casefold collisions refuse. Use fresh IDs on retry.
 Every Codex write brief must say: “Read and write only in this worktree; do not open `.env*`, `~/.ssh`, `~/.config`, or the main checkout. If a key is needed, report blocked.” This is an instruction boundary, not OS read isolation.
 No brief grants network, paid calls, commit, push or merge permission by itself. Do not invent tasks to fill idle time. Record actual results: `xq.py finish --id <id> --status done|failed|blocked --summary '<actual result>'`.
+Failed companion/agy polls and `finish --status failed` without `--summary` record the exit code or failure phase and the last 20 log/stderr lines, redacted and capped at 2,000 characters; missing logs say `log unavailable: <path or reason>`.
 When origin/HEAD is unset, merge/cloud commands require `--main <branch>` or config `{"main":"<branch>"}`; the refusal and doctor name the local fallback.
 `status --open` shows tasks needing attention. `status --state running` includes occupied closed slots. For authorized refresh use `poll --id <id>` or `poll --executor codex|agy|codex-cloud`; cloud requires `cloud-collect`.
 ## Codex

@@ -120,6 +120,11 @@ def codex_job_detail(job):
     for key, field in (('phase', 'phase'), ('updated', 'updatedAt')):
         value = job.get(field)
         detail[key] = value[:200] if isinstance(value, str) and value else None
+    code = job.get('exitCode')
+    detail['exit_code'] = code if type(code) is int else None
+    detail['logs'] = [job[key] for key in ('stderrPath', 'logPath', 'logFile')
+                      if isinstance(job.get(key), str) and job[key]]
+    detail['stderr'] = '\n'.join(job[key] for key in ('stderr', 'errorMessage') if isinstance(job.get(key), str))
     return detail
 
 
@@ -261,7 +266,7 @@ class CodexPoll:
         elif status in ('running', 'queued'):
             self.apply_live(task, checkout, event, status, detail, suspect_pid)
         else:
-            self.apply_terminal(task, checkout, event, status, args, env)
+            self.apply_terminal(task, checkout, event, status, args, env, detail)
 
     def apply_live(self, task, checkout, event, status, detail, suspect_pid):
         tid, closed, job = task['id'], task.get('closed'), task.get('job')
@@ -294,18 +299,21 @@ class CodexPoll:
         elif self.explicit and previous != status:
             self.rows.append(event)
 
-    def apply_terminal(self, task, checkout, event, status, args, env):
+    def apply_terminal(self, task, checkout, event, status, args, env, detail):
         tid, job = task['id'], task.get('job')
         terminal = 'done' if status == 'done' else 'failed'
         if task.get('closed'):
             self.rows.append(dict(event, event='finish', status=terminal, preserve_closed=True,
-                                  summary='Closed Codex job reported ' + status))
+                                  summary=codex_failed_summary(checkout, detail, status) if terminal == 'failed'
+                                  else 'Closed Codex job reported ' + status))
             return
         result = runner.run(args + ['result', job, '--cwd', checkout], env=env)
-        if result.returncode:
+        if result.returncode and terminal == 'done':
             self.report_problem(event, 'terminal result unavailable. Reconcile manually.')
             return
         finish = dict(event, event='finish', status=terminal, summary=result.stdout.strip()[:2000])
+        if terminal == 'failed':
+            finish['summary'] = codex_failed_summary(checkout, detail, status, result.stderr)
         if terminal == 'done':
             try:
                 finish.update(delivery_fields(self.root, task, report=True, out=self.reports))
@@ -315,6 +323,13 @@ class CodexPoll:
         self.rows.append(finish)
         if self.explicit:
             print('{}: {}'.format(tid, status))
+
+
+def codex_failed_summary(checkout, detail, status='failed', stderr=''):
+    logs = [Path(path) if Path(path).is_absolute() else Path(checkout) / path
+            for path in detail.get('logs', ())]
+    return runner.failed_log_summary(code=detail.get('exit_code'), phase=detail.get('phase') or status,
+                                     logs=logs, stderr=detail.get('stderr') or stderr)
 
 
 def poll_codex(root, tasks, stamp, *, explicit, quiet=False, notes=None):

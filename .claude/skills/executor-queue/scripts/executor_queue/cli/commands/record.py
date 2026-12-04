@@ -6,6 +6,7 @@ import shlex
 import sys
 
 from ...adapters.codex_worktree import delivery_fields, existing_worktree
+from ...adapters.failed_reason import failed_finish_summary
 from ...core import ledger
 from ...core.config import config
 from ...core.ledger import append, ledger_mutation
@@ -25,6 +26,8 @@ from .maintenance import prune_merged_worktree
 def cmd_finish(a, root):
     task = require_task(root, a, ('running', 'queued'), 'finish', closed_running=True)
     event = dict(event='finish', id=a.id, status=a.status, summary=(a.summary or '')[:2000], force=a.force)
+    if a.status == 'failed' and a.summary is None:
+        event['summary'] = failed_finish_summary(root, task)
     worktree_done = (not task.get('read_only') and adapter_for(task.get('executor')).worktree_delivery and
                      a.status == 'done')
     if worktree_done and task.get('status') == 'queued' and not a.force:
