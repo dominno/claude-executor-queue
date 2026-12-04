@@ -47,6 +47,31 @@ The owner does these steps once; xq only checks them. Follow the complete
 4. Check it: `python3 "$xq" doctor --need codex-cloud` probes the environment with
    `codex cloud list --env <id> --limit 1 --json` (network); add `--offline` for local checks only.
 
+## Diagnose the environment before a first task
+
+Run `xq.py doctor --need codex-cloud`. An environment id or name is accepted, including names with spaces. A `ccarenv_` instance id or any URL is not an environment selector. If the CLI says `no cloud environments are available for this workspace`, use the same workspace login as Codex web (`codex logout`, then `codex login`), ask the owner to edit `forced_chatgpt_workspace_id` in `~/.codex/config.toml` if needed, Publish the environment, and check whether `CODEX_HOME` selects another config. See [setup](codex-cloud-setup.md). `--offline` checks selector shape without contacting Codex Cloud.
+
+Generate a diagnostic prompt with `xq.py codex-cloud-smoke` or `xq.py codex-cloud-smoke --out .agents/review/project-smoke.prompt.md`. This only writes and prints the prompt path; it does not submit a task, inspect secret values or record a ledger event. Review it and run it manually in the intended cloud environment. It requests one PASS/FAIL table and forbids edits, commits, pushes and PRs.
+
+Optional `.agents/config.json` settings:
+
+```json
+{
+  "codex_cloud": {
+    "env": "Project environment",
+    "smoke": {
+      "commands": ["python --version"],
+      "required_env": ["PROJECT_MODE"],
+      "forbidden_env_patterns": ["_API_KEY", "_TOKEN", "_SECRET"],
+      "reachable_urls": ["https://example.com/"],
+      "blocked_urls": ["https://blocked.example.com/"]
+    }
+  }
+}
+```
+
+All five smoke fields are lists of nonempty strings; unknown fields are refused. URLs must use HTTPS and cannot embed credentials. Omitted command, required-name and URL lists default to empty; omitted forbidden patterns default to `["_API_KEY", "_TOKEN", "_SECRET"]`. Forbidden patterns are case-sensitive literal substrings of variable names, with no matches expected; an explicit empty list disables this scan. Required variables are reported only as set/missing, never by value. Any HTTP response code counts as reachable, including 3xx, 4xx and 5xx; probes send no credentials and follow no redirects. Blocked URLs expect network-policy blocking; ambiguous DNS/TLS/timeout errors fail rather than proving the policy. Configured commands must be read-only and must not disclose secrets; unsafe commands are skipped with FAIL. The final `git status --short` must be empty.
+
 ## What Codex Cloud sees
 
 - The **pushed** repository at the branch tip, set up by the environment's setup script. It cannot see local commits

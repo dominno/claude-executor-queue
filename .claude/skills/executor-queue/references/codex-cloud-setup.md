@@ -66,6 +66,8 @@ Ensure the selected runtime versions satisfy the project. Test the script in the
 success alone does not establish that the actual checks can run. Where a system package is unavailable, choose an
 explicitly permitted alternative and document its required domain instead of opening all public access.
 
+Debian-based images ship Python without `venv`/`ensurepip`: install the `python3-venv` package before any `python3 -m venv` (a render worker's tool bootstrap failed at once without it).
+
 ## Network
 
 Enable the **package manager domains** needed for dependency installation. Keep **all public internet access off**.
