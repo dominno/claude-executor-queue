@@ -238,6 +238,64 @@ def test_configured_ledger_is_used(gate):
     assert gate.cli().returncode == 0
 
 
+@pytest.mark.parametrize('stale_count', [1, 5000])
+def test_gate_history_queries_only_candidate_heads(monkeypatch, tmp_path, stale_count):
+    xq = load_xq()
+    head, parent, tree = 'a' * 40, 'b' * 40, 'c' * 40
+    stale = {'{:040x}'.format(i + 1) for i in range(stale_count)}
+    candidates = stale | {head}
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        assert '--batch-all-objects' not in argv
+        assert len(calls) <= 2, 'history queries must not run Git once per task'
+        assert kwargs['cwd'] == tmp_path
+        # The first query filters missing heads; the second reads history edges.
+        if len(calls) == 1:
+            assert argv == ['git', 'cat-file', '--batch-check=%(objectname)']
+            assert set(kwargs['input'].splitlines()) == candidates
+            assert kwargs['input'].endswith('\n')
+            output = head + '\n' + ''.join(sha + ' missing\n' for sha in sorted(stale))
+        else:
+            output = '{} {} {}\n{} {}\n'.format(head, tree, parent, parent, tree)
+        return subprocess.CompletedProcess(argv, 0, output, '')
+
+    monkeypatch.setattr(xq.module_of('run'), 'run', fake_run)
+    assert xq.gate_history(tmp_path, candidates) == (
+        {head: tree, parent: tree}, {head: [parent], parent: []}, {parent: [head]})
+    assert len(calls) == 2
+    assert '--ignore-missing' in calls[1]
+    assert head in calls[1]
+    assert stale.isdisjoint(calls[1])
+
+
+def test_missing_heads_do_not_hide_a_passed_descendant(gate):
+    gate.record(tid='pruned', verified_head='0' * 40)
+    gate.git('checkout', '-q', 'incoming')
+    gate.git('commit', '--allow-empty', '-qm', 'review annotation')
+    gate.record(verified_head=gate.git('rev-parse', 'HEAD'))
+    gate.git('checkout', '-q', 'main')
+    gate.merge(gate.head)
+    result = gate.cli()
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == result.stderr == ''
+
+
+def test_failed_candidate_query_stops_before_reading_history(monkeypatch, tmp_path):
+    xq = load_xq()
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 1, '', 'object lookup failed')
+
+    monkeypatch.setattr(xq.module_of('run'), 'run', fake_run)
+    with pytest.raises(SystemExit, match='git cat-file failed: object lookup failed'):
+        xq.gate_history(tmp_path, {'a' * 40})
+    assert len(calls) == 1
+
+
 def test_large_ledger_uses_bounded_git_calls(gate, monkeypatch):
     gate.ledger.parent.mkdir()
     # Distinct stale passed heads ensure a scan cannot invoke Git once per task.

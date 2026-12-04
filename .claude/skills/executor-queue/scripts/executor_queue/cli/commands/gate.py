@@ -22,10 +22,13 @@ def gate_reachable(start, edges):
 
 def gate_history(root, heads):
     """Read trees and parent/child edges in one query, ignoring pruned ledger heads."""
-    # Enumerating object names avoids thousands of missing-revision/ref lookups
-    # for old ledger heads. No object contents are read into the gate.
-    objects = runner.git('cat-file', '--batch-all-objects', '--unordered', '--batch-check=%(objectname)', cwd=root)
-    known = heads.intersection(objects.splitlines())
+    # Query only candidate SHAs on stdin, independent of object-store size and
+    # command-line limits. Missing objects produce '<sha> missing', not a bare SHA.
+    objects = runner.run(['git', 'cat-file', '--batch-check=%(objectname)'], cwd=root,
+                         input='\n'.join(sorted(heads)) + '\n')
+    if objects.returncode:
+        fail('git cat-file failed: {}'.format(objects.stderr.strip()))
+    known = heads.intersection(objects.stdout.splitlines())
     output = runner.git('log', '--ignore-missing', '--format=%H %T %P', *sorted(known), '--', cwd=root)
     trees, parents, children = {}, {}, {}
     for line in output.splitlines():
