@@ -89,7 +89,7 @@ def config(root):
              'prune: idle_hours/pressure_idle_hours finite nonnegative hours, auto_on_pressure/on_merge boolean, '
              'keep_file/receipt_dir repo-relative paths, keep_if_command command string or argv list; '
              'worktree: dir nonempty path, branch_prefix string, sparse_base null or repo-relative directory list; '
-             'codex_cloud: {{"env": "<environment id>", "attempts": positive integer, "branch": "<branch>", '
+             'codex_cloud: {{"env": "<environment id>", "attempts": 1-4, "branch": "<branch>", '
              '"max_file_bytes": positive integer}})'.format('/'.join(SLOT_LIMITS), IMPORT_MAP_SHAPE))
 
 
@@ -113,6 +113,7 @@ def check_worktree_config(data):
 # Codex Cloud environment ids and branches: printable, no option-like leading '-', no whitespace.
 CODEX_CLOUD_TOKEN_RE = re.compile(r'^[A-Za-z0-9._:/@+=-]{1,200}$')
 CODEX_CLOUD_KEYS = ('env', 'attempts', 'branch', 'max_file_bytes')
+CODEX_CLOUD_MAX_ATTEMPTS = 4  # Codex Cloud's best-of-N maximum
 
 
 def check_codex_cloud_config(data):
@@ -126,6 +127,8 @@ def check_codex_cloud_config(data):
                                  not value[key].startswith('-')):
             raise ValueError()
     if any(key in value and (type(value[key]) is not int or value[key] < 1) for key in ('attempts', 'max_file_bytes')):
+        raise ValueError()
+    if value.get('attempts', 1) > CODEX_CLOUD_MAX_ATTEMPTS:
         raise ValueError()
 
 

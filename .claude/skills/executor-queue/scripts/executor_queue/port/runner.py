@@ -29,14 +29,45 @@ def process_env(argv, env):
     return env
 
 
-def run(argv, cwd=None, timeout=30, env=None):
-    """Run to completion and capture text output; a start failure or timeout is exit 1 with the error as stderr."""
+def captured_text(value):
+    """Partial output a TimeoutExpired carries (bytes even in text mode on POSIX) as text."""
+    if isinstance(value, bytes):
+        return value.decode('utf-8', errors='replace')
+    return value or ''
+
+
+def timed_out(argv, exc):
+    """Exit 1 for a timeout, keeping whatever the process printed before it was killed."""
+    stderr = captured_text(exc.stderr)
+    return subprocess.CompletedProcess(argv, 1, captured_text(exc.stdout),
+                                       stderr + ('\n' if stderr else '') + str(exc))
+
+
+def run(argv, cwd=None, timeout=30, env=None, stdin_null=False):
+    """Run to completion and capture text output; a start failure or timeout is exit 1 with the error as stderr (a
+    timeout keeps the partial output). stdin_null gives the process an empty stdin instead of xq's own."""
     env = process_env(argv, env)
+    options = {'stdin': subprocess.DEVNULL} if stdin_null else {}
     try:
         return subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
-                              encoding='utf-8', errors='replace', timeout=timeout, env=env)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+                              encoding='utf-8', errors='replace', timeout=timeout, env=env, **options)
+    except subprocess.TimeoutExpired as exc:
+        return timed_out(argv, exc)
+    except OSError as exc:
         return subprocess.CompletedProcess(argv, 1, '', str(exc))
+
+
+def run_input(argv, data, cwd=None, timeout=30, env=None):
+    """run() with these exact bytes as stdin (no newline translation); output is decoded as UTF-8 text."""
+    env = process_env(argv, env)
+    try:
+        result = subprocess.run(argv, cwd=cwd, input=data, capture_output=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired as exc:
+        return timed_out(argv, exc)
+    except OSError as exc:
+        return subprocess.CompletedProcess(argv, 1, '', str(exc))
+    return subprocess.CompletedProcess(argv, result.returncode, captured_text(result.stdout),
+                                       captured_text(result.stderr))
 
 
 def open_process(argv, cwd=None, env=None):

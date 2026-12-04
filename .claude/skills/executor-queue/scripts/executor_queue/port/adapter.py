@@ -22,8 +22,10 @@ class ExecutorAdapter:
       observes_running_only       poll --wait has nothing to observe once the attempt is not running
       idle_alert_needs_keep_busy  the Stop hook flags this executor idle only when keep_busy names it
       polled                      plain `poll` (no --executor, no --id) refreshes this executor
-      submits                     `assign` itself submits the task (prepare_assign before the ledger lock, submit
-                                  after the assign is recorded); every other executor is launched by the lead
+      verify_needs_head           a pass always names --head (the Stop hook's hint says so)
+      submits                     `assign --submit` itself submits the task (prepare_assign before the ledger
+                                  lock, submit after the assign is recorded); every other executor is launched by
+                                  the lead
       delivery_label              how a verify refusal names the recorded delivery
       queued_hint                 next step for a queued task ({0} = id), or None for the generic hint
       assign_refusal              why `assign` cannot record this executor, or None
@@ -83,6 +85,7 @@ class ExecutorAdapter:
     idle_alert_needs_keep_busy = False
     polled = False
     submits = False
+    verify_needs_head = False
     delivery_label = None
     queued_hint = None
     assign_refusal = None

@@ -24,7 +24,8 @@ def parse_cloud_task_id(text):
     one distinct id."""
     for pattern in (TASK_URL_RE, TASK_TOKEN_RE):
         found = list(dict.fromkeys(pattern.findall(text or '')))
-        if len(found) == 1 and JOB_RE.fullmatch(found[0]):
+        # A leading '-' could be read as an option by a later codex cloud call.
+        if len(found) == 1 and JOB_RE.fullmatch(found[0]) and not found[0].startswith('-'):
             return found[0]
         if found:
             return None

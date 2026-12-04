@@ -1,5 +1,8 @@
 """Codex Cloud deliveries (ADAPTERS): collect the untrusted diff of a ready task (codex cloud diff), inspect it, and
-apply it for the lead with git apply -3 in a worktree at the recorded base, never automatically."""
+apply it for the lead with git apply -3 in a fresh worktree at the recorded base, never automatically.
+
+Git is the parser of record: `git apply --numstat --summary -z` reads the exact bytes (writing nothing), and its
+paths and modes must agree with xq's own parse. After applying, the staged modes and paths are checked again."""
 
 import hashlib
 import os
@@ -10,7 +13,7 @@ import shlex
 from ..core import paths
 from ..core.config import config
 from ..core.ledger import append, append_checked, snapshot
-from ..core.repo import task_brief
+from ..core.repo import same_worktree, task_brief
 from ..core.review import print_sensitive, sensitive_path, sensitive_warning
 from ..core.state import refuse_imported, require_task, unknown_task
 from ..core.util import display_name, fail, listed_paths, short, short_reason
@@ -18,11 +21,13 @@ from ..core.worktree import task_worktree_target
 from ..port import runner
 from ..port.runner import worktree_env, worktree_git, WORKTREE_GIT_CONFIG
 from .codex_cloud import CODEX_CLOUD, write_cloud_file
-from .codex_worktree import same_repository
 
 
 CODEX_CLOUD_MAX_FILE_BYTES = 1 << 20  # per changed file; config codex_cloud.max_file_bytes overrides it
 CODEX_CLOUD_DIFF_TIMEOUT = 120
+CODEX_CLOUD_APPLY_TIMEOUT = 900  # git apply --3way in a fresh worktree; a killed apply leaves only that worktree
+FILE_TYPE_MASK, REFUSED_TYPES = 0o170000, {0o120000: 'symlink', 0o160000: 'submodule pointer'}
+SUMMARY_MODE_RE = re.compile(r'\bmode (?:change )?([0-7]+)(?: => ([0-7]+))?')
 HUNK_RE = re.compile(r'^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@')
 MODE_RE = re.compile(r'^(?:new file mode|deleted file mode|old mode|new mode) ([0-7]{6})$|^index \S+ ([0-7]{6})$')
 BINARY_SIZE_RE = re.compile(r'^(?:literal|delta) (\d+)$')
@@ -89,6 +94,8 @@ def header_line(entry, line):
         path = diff_path(match.group(1))
         if path is not None:
             entry['paths'].add(path)
+            if line.startswith(('rename from ', 'copy from ')):
+                entry['sources'].add(path)
         return
     mode = MODE_RE.match(line)
     if mode and (mode.group(1) or mode.group(2)) in SPECIAL_MODES:
@@ -110,7 +117,8 @@ def diff_entries(text):
         line = lines[index]
         if line.startswith('diff --git ') or (plain and line.startswith('--- ') and index + 1 < len(lines) and
                                               lines[index + 1].startswith('+++ ')):
-            entry = dict(paths=set(), added=0, problems=[], header=None if plain else same_path_header(line))
+            entry = dict(paths=set(), sources=set(), added=0, problems=[],
+                         header=None if plain else same_path_header(line))
             entries.append(entry)
             if plain:
                 header_line(entry, line)
@@ -125,8 +133,12 @@ def diff_entries(text):
 def inspect_cloud_diff(text, max_file_bytes):
     """{'paths': sorted changed paths, 'problems': reasons the diff must not be applied}. Symlinks, submodule
     pointers, unsafe paths, files adding more than max_file_bytes and binary changes without data are problems."""
-    paths_found, problems = set(), []
+    paths_found, sources, problems = set(), set(), []
     entries = diff_entries(text)
+    lines = text.split('\n')
+    first = next((i for i, line in enumerate(lines) if line.startswith('diff --git ')), None)
+    if first and any(line.strip() for line in lines[:first]):
+        problems.append('content before the first `diff --git` header (git would apply a patch hidden there)')
     for entry in entries:
         names = entry['paths'] or ({entry['header']} if entry['header'] else set())
         label = ', '.join(sorted(names)) or '<unnamed>'
@@ -140,9 +152,65 @@ def inspect_cloud_diff(text, max_file_bytes):
             problems.append('{}: {} bytes added (max {}; config codex_cloud.max_file_bytes)'.format(
                 display_name(label)[:200], entry['added'], max_file_bytes))
         paths_found |= names
+        sources |= entry['sources']
     if not entries:
         problems.append('empty diff: Codex Cloud returned no file changes')
-    return dict(paths=sorted(paths_found), problems=problems)
+    return dict(paths=sorted(paths_found), problems=problems, sources=sorted(sources))
+
+
+def refused_mode(value):
+    """'symlink' or 'submodule pointer' for an octal mode string whose file type git would create, else None."""
+    return REFUSED_TYPES.get(int(value, 8) & FILE_TYPE_MASK) if value else None
+
+
+def numstat_paths(output):
+    """(paths, summary text) of `git apply --numstat --summary -z` output: NUL-terminated `added<TAB>deleted<TAB>path`
+    records (a rename's empty path is followed by its two names), then newline-terminated summary lines."""
+    paths, position = [], 0
+    while position < len(output) and output[position] in '0123456789-':
+        end = output.find('\0', position)
+        if end < 0:
+            break
+        record = output[position:end].split('\t', 2)
+        position = end + 1
+        if len(record) == 3 and record[2]:
+            paths.append(record[2])
+        elif len(record) == 3:
+            for _ in range(2):
+                end = output.find('\0', position)
+                paths.append(output[position:end if end >= 0 else len(output)])
+                position = end + 1 if end >= 0 else len(output)
+    return paths, output[position:]
+
+
+def git_patch_findings(root, data):
+    """(paths, problems) git reads from these exact bytes; nothing is written. Problems: git cannot parse it, a
+    symlink or submodule-pointer mode in any form git accepts, an unsafe path."""
+    result = runner.run_input(['git', 'apply', '--numstat', '--summary', '-z', '-'], data, cwd=str(root),
+                              timeout=CODEX_CLOUD_DIFF_TIMEOUT)
+    if result.returncode:
+        return [], ['git cannot parse the diff: ' + short_reason(result.stderr or result.stdout, 300)]
+    paths, summary = numstat_paths(result.stdout)
+    problems = ['{}: unsafe path (git)'.format(display_name(path)[:200]) for path in paths if unsafe_diff_path(path)]
+    for line in summary.splitlines():
+        for mode in (value for match in SUMMARY_MODE_RE.finditer(line) for value in match.groups()):
+            if refused_mode(mode):
+                problems.append('{} (git: {})'.format(refused_mode(mode), display_name(line.strip())[:200]))
+    return paths, problems
+
+
+def diff_findings(root, data, limit):
+    """{'paths', 'problems'} from xq's parse and git's of the same bytes, which must name the same paths."""
+    found = inspect_cloud_diff(data.decode('utf-8', errors='replace'), limit)
+    git_paths, git_problems = git_patch_findings(root, data)
+    problems = found['problems'] + git_problems
+    unseen = sorted(set(git_paths) - set(found['paths']))
+    missing = sorted(set(found['paths']) - set(git_paths) - set(found.get('sources', ())))
+    if unseen:
+        problems.append('git would change paths xq did not parse: ' + listed_paths(unseen))
+    if missing and git_paths:
+        problems.append('xq parsed paths git would not change: ' + listed_paths(missing))
+    return dict(paths=found['paths'], problems=problems)
 
 
 def cloud_task(known, tid, command):
@@ -162,16 +230,19 @@ def collect_cloud_diff(root, a):
     if task.get('status') != 'done' or not task.get('job'):
         fail('{0} is {1}; collect needs a ready (done) codex-cloud task with a task id: xq.py poll --id {0}'.format(
             a.id, task.get('status')))
+    if task.get('cloud_applied_sha256') and not a.recollect:
+        fail('{0}: a collected diff was already applied in {1}; pass --recollect to collect again (the next pass '
+             'then needs the new diff applied)'.format(a.id, display_name(str(task.get('worktree')))))
     attempt = ['--attempt', str(a.attempt)] if a.attempt else []
-    result = runner.run(['codex', 'cloud', 'diff', task['job'], *attempt], cwd=str(root),
-                        timeout=CODEX_CLOUD_DIFF_TIMEOUT)
+    result = runner.run(['codex', 'cloud', 'diff', *attempt, '--', task['job']], cwd=str(root),
+                        timeout=CODEX_CLOUD_DIFF_TIMEOUT, stdin_null=True)
     if result.returncode:
         fail('codex cloud diff {} failed (exit {}): {}; nothing recorded'.format(
             task['job'], result.returncode, short_reason(result.stderr or result.stdout)))
     name = a.id + ('.attempt{}'.format(a.attempt) if a.attempt else '') + '.diff'
     saved, digest = write_cloud_file(root, name, result.stdout)
     limit = config(root).get('codex_cloud', {}).get('max_file_bytes', CODEX_CLOUD_MAX_FILE_BYTES)
-    found = inspect_cloud_diff(result.stdout, limit)
+    found = diff_findings(root, result.stdout.encode('utf-8'), limit)
     brief = task_brief(root, task)
     sensitive = [path for path in found['paths'] if sensitive_path(path, a.id, brief)]
     append_checked(root, [dict(event='seen', id=a.id, cloud_diff=saved, cloud_diff_sha256=digest,
@@ -192,7 +263,7 @@ def collect_cloud_diff(root, a):
 
 
 def recorded_diff(root, task):
-    """The collected diff's path after re-checking its sha256 and recorded problems."""
+    """The collected diff's bytes (read once) and sha256 after re-checking the sha256 and recorded problems."""
     if not task.get('cloud_diff') or not task.get('cloud_diff_sha256'):
         fail('{0} has no collected diff; run xq.py codex-cloud-collect --id {0} first'.format(task['id']))
     if task.get('cloud_diff_problems'):
@@ -201,47 +272,69 @@ def recorded_diff(root, task):
     path = root / task['cloud_diff']
     try:
         with paths.safe_open(path, os.O_RDONLY, 'rb') as stream:
-            digest = hashlib.sha256(stream.read()).hexdigest()
+            data = stream.read()
     except OSError as exc:
         fail('cannot read the collected diff {}: {}'.format(task['cloud_diff'], exc))
+    digest = hashlib.sha256(data).hexdigest()
     if digest != task['cloud_diff_sha256']:
         fail('{} changed since codex-cloud-collect (sha256 {} != recorded {}); collect it again'.format(
             task['cloud_diff'], digest[:12], task['cloud_diff_sha256'][:12]))
-    return path, digest
+    return data, digest
 
 
 def apply_target(root, a, base):
-    """The worktree to apply in: an existing clean checkout at base, or a new one created at base."""
+    """A fresh worktree created at base (never the primary checkout, never an existing path)."""
     target, branch = task_worktree_target(root, config(root).get('worktree', {}), a.id)
     path = Path(a.worktree) if a.worktree else target
     if not path.is_absolute():
         fail('--worktree must be an absolute path')
+    if same_worktree(str(path), str(root)):
+        fail('codex-cloud-apply never applies in the primary checkout {}; omit --worktree or name a new path'.format(
+            display_name(str(root))))
     if os.path.lexists(str(path)):
-        checkout = str(path.resolve())
-        same_repository(root, checkout)
-        head = worktree_git(checkout, 'rev-parse', 'HEAD').strip()
-        dirty = worktree_git(checkout, 'status', '--porcelain', '--untracked-files=all').strip()
-        if head != base or dirty:
-            fail('worktree {} must be clean at the recorded base {} (HEAD {}{}); pass a new --worktree path'.format(
-                display_name(checkout), short(base), short(head), ', uncommitted changes' if dirty else ''))
-        return checkout
+        fail('{} exists; codex-cloud-apply applies only into a fresh worktree it creates at the recorded base: '
+             'pass a new --worktree path'.format(display_name(str(path))))
     if not runner.run(['git', 'show-ref', '--verify', '--quiet', 'refs/heads/' + branch], cwd=str(root)).returncode:
-        fail('branch {} already exists; pass --worktree <existing clean checkout at {}>'.format(branch, short(base)))
+        fail('branch {} already exists; pass a new --worktree path or delete that branch after checking it'.format(
+            branch))
     worktree_git(root, 'worktree', 'add', '-b', branch, str(path), base, timeout=600)
     return str(path.resolve())
+
+
+def staged_problems(checkout, base, allowed):
+    """Symlink/submodule modes and paths outside the collected set in what the apply staged (base vs index)."""
+    output = worktree_git(checkout, 'diff', '--cached', '--raw', '-z', '--no-renames', base)
+    fields, problems = output.split('\0'), []
+    for meta, path in zip(fields[::2], fields[1::2]):
+        modes = meta.lstrip(':').split()[:2]
+        kind = next((refused_mode(mode) for mode in modes if refused_mode(mode)), None)
+        if kind:
+            problems.append('{}: staged as a {}'.format(display_name(path)[:200], kind))
+        if path not in allowed:
+            problems.append('{}: staged but not in the collected diff'.format(display_name(path)[:200]))
+    return problems
 
 
 def apply_cloud_diff(root, a):
     """codex-cloud-apply (under the ledger lock): re-check the sha256, git apply -3 in a worktree at the base."""
     task = require_task(root, a, ('done',), 'codex-cloud-apply')
     cloud_task({a.id: task}, a.id, 'codex-cloud-apply')
-    diff, digest = recorded_diff(root, task)
+    data, digest = recorded_diff(root, task)
+    limit = config(root).get('codex_cloud', {}).get('max_file_bytes', CODEX_CLOUD_MAX_FILE_BYTES)
+    found = diff_findings(root, data, limit)  # The same bytes git applies below, checked again.
+    if found['problems']:
+        fail('{} collected diff has problem(s): {}; it is never applied'.format(
+            a.id, listed_paths(found['problems'], 3)))
     checkout = apply_target(root, a, task['base'])
-    result = runner.run(['git', *WORKTREE_GIT_CONFIG, 'apply', '--3way', '--whitespace=nowarn', str(diff)],
-                        cwd=checkout, env=worktree_env())
+    result = runner.run_input(['git', *WORKTREE_GIT_CONFIG, 'apply', '--3way', '--whitespace=nowarn', '-'], data,
+                              cwd=checkout, env=worktree_env(), timeout=CODEX_CLOUD_APPLY_TIMEOUT)
     if result.returncode:
-        fail('git apply -3 failed in {}: {}; the worktree is left for inspection'.format(
+        fail('git apply -3 failed in {}: {}; that worktree is left for inspection (nothing recorded)'.format(
             display_name(checkout), short_reason(result.stderr, 400)))
+    staged = staged_problems(checkout, task['base'], set(found['paths']))
+    if staged:
+        fail('{}: refused after git apply in {}: {}; that worktree is left for inspection (nothing recorded)'.format(
+            a.id, display_name(checkout), listed_paths(staged, 5)))
     append(root, dict(event='seen', id=a.id, worktree=checkout, cloud_applied_sha256=digest))
     wt = shlex.quote(checkout)
     print('{}: applied {} in {} at base {} (staged, not committed)'.format(a.id, task['cloud_diff'], checkout,

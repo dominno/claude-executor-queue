@@ -232,7 +232,8 @@ def hook_next_steps(unverified, old, tasks):
     steps = ['Next: python3 {} status --open'.format(helper)]
     if unverified:
         task = next(t for t in tasks if t['id'] == unverified[0])
-        pinned = adapter_for(task.get('executor')).worktree_delivery
+        adapter = adapter_for(task.get('executor'))
+        pinned = adapter.worktree_delivery or adapter.verify_needs_head
         head_hint = '' if task.get('read_only') else ' --head <sha>' if pinned else ' [--head <sha> for Codex]'
         steps.append('verify: xq.py verify --id {} --by <reader> --verdict pass|fixes|reject --evidence ...{}'.format(
             unverified[0], head_hint))

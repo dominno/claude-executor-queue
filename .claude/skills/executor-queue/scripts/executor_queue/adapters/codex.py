@@ -259,7 +259,10 @@ class CodexAdapter(ExecutorAdapter):
             companion = any(t == 'codex-companion.mjs' and tokens[i + 1:i + 2] in (['task'], ['task-worker'])
                             for i, t in enumerate(tokens))
             shim = tokens[1:2] == ['codex'] and not any(t in CODEX_NON_TASK for t in tokens[2:3])
-            return companion or shim or 'codex.js' in tokens
+            # node .../codex.js <subcommand>: the same exclusions as the codex executable itself.
+            script = [i for i, t in enumerate(tokens) if t == 'codex.js']
+            js = bool(script) and not any(t in CODEX_NON_TASK for t in tokens[script[0] + 1:script[0] + 2])
+            return companion or shim or js
         return False
 
     @staticmethod

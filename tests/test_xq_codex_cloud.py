@@ -30,8 +30,17 @@ name = args[1] if len(args) > 1 and args[0] == 'cloud' else 'other'
 def read(suffix, default=''):
     path = os.path.join(folder, name + suffix)
     return open(path, encoding='utf-8').read() if os.path.exists(path) else default
+snapshot = read('.snapshot')
+if snapshot:
+    with open(snapshot, encoding='utf-8') as source, open(os.path.join(folder, name + '.ledger'), 'w') as copy:
+        copy.write(source.read())
 sys.stdout.write(read('.out'))
+sys.stdout.flush()
 sys.stderr.write(read('.err'))
+sys.stderr.flush()
+if read('.sleep'):
+    import time
+    time.sleep(float(read('.sleep')))
 sys.exit(int(read('.rc', '0') or 0))
 '''
 
@@ -125,7 +134,7 @@ def c(tmp_path, monkeypatch, isolated_queue_environment):
 
     def launched(tid='greet'):
         respond('exec', out='Submitted task: ' + TASK_URL + '\n')
-        assert assign(tid) == 0
+        assert assign(tid, '--submit') == 0
         respond('status', out='[READY] Add greeting\n')
         assert cli('poll', '--id', tid) == 0
 
@@ -161,7 +170,7 @@ def test_limits_accept_codex_cloud_as_its_own_executor(c, capsys):
 def test_assign_composes_pins_pushed_base_and_records_task_id(c, capsys):
     c.configure(context_files=['docs/context.md'])
     c.respond('exec', out='Created task ' + TASK_URL + '\n')
-    assert c.assign() == 0
+    assert c.assign('greet', '--submit') == 0
     exec_calls = c.calls('exec')
     assert len(exec_calls) == 1
     argv = exec_calls[0]
@@ -187,11 +196,11 @@ def test_assign_composes_pins_pushed_base_and_records_task_id(c, capsys):
 def test_assign_refuses_a_brief_that_is_not_pushed(c):
     (c.repo / '.agents/briefs/greet.md').write_text(BRIEF_TEXT + '\nlocal edit\n', encoding='utf-8')
     with pytest.raises(SystemExit, match='pushed'):
-        c.assign()
+        c.assign('greet', '--submit')
     new = c.repo / '.agents/briefs/new.md'
     new.write_text(BRIEF_TEXT, encoding='utf-8')
     with pytest.raises(SystemExit, match='not pushed'):
-        c.cli('assign', '--id', 'n1', '--executor', 'codex-cloud', '--brief', '.agents/briefs/new.md')
+        c.cli('assign', '--id', 'n1', '--executor', 'codex-cloud', '--brief', '.agents/briefs/new.md', '--submit')
     assert c.calls('exec') == []
     assert c.xq.state(c.repo) == {}
 
@@ -203,7 +212,8 @@ def test_assign_prints_brief_lint_warnings_without_config(c, capsys):
     c.git('commit', '-q', '-m', 'loose brief')
     c.git('push', '-q', 'origin', 'main')
     c.respond('exec', out=TASK_URL + '\n')
-    assert c.cli('assign', '--id', 'loose', '--executor', 'codex-cloud', '--brief', '.agents/briefs/loose.md') == 0
+    assert c.cli('assign', '--id', 'loose', '--executor', 'codex-cloud', '--brief', '.agents/briefs/loose.md',
+                 '--submit') == 0
     err = capsys.readouterr().err
     assert 'brief-lint:' in err and 'Result:' in err
 
@@ -219,25 +229,25 @@ def test_assign_dry_run_prints_the_command_and_writes_nothing(c, capsys):
 @pytest.mark.parametrize('output', ['all good\n', 'task_e_aaaa1111 and task_e_bbbb2222\n'])
 def test_exec_without_one_task_id_records_unknown_and_reserves_the_id(c, capsys, output):
     c.respond('exec', out=output)
-    assert c.assign() == 1
+    assert c.assign('greet', '--submit') == 1
     task = c.state()
     assert task['status'] == 'running' and not task.get('job')
     assert task['observation']['state'] == 'unknown'
     assert 'PROBLEM greet' in capsys.readouterr().out
     with pytest.raises(SystemExit, match='fresh'):
-        c.assign()
+        c.assign('greet', '--submit')
     assert len(c.calls('exec')) == 1
 
 
 def test_exec_failure_is_a_problem_and_never_relaunched(c, capsys):
     c.respond('exec', out='', rc=1, err='error: not logged in\n')
-    assert c.assign() == 1
+    assert c.assign('greet', '--submit') == 1
     out = capsys.readouterr().out
     assert 'PROBLEM greet' in out and 'codex cloud list' in out
     assert c.cli('finish', '--id', 'greet', '--status', 'failed', '--summary', 'exec failed') == 0
     assert c.cli('close', '--id', 'greet', '--reason', 'dropped') == 0
     with pytest.raises(SystemExit, match='fresh'):
-        c.assign('greet', '--force')
+        c.assign('greet', '--submit', '--force')
     assert len(c.calls('exec')) == 1
 
 
@@ -245,7 +255,7 @@ def test_queued_records_backlog_without_exec_then_promotes(c):
     assert c.assign('greet', '--queued') == 0
     assert c.calls() == [] and c.state()['status'] == 'queued'
     c.respond('exec', out=TASK_URL + '\n')
-    assert c.assign() == 0
+    assert c.assign('greet', '--submit') == 0
     assert len(c.calls('exec')) == 1 and c.state()['job'] == TASK_ID
 
 
@@ -261,9 +271,9 @@ def test_assign_refuses_worktree_job_and_read_only(c, tmp_path):
 def test_slot_limit_is_its_own_and_does_not_count_as_local_codex(c, capsys):
     c.configure(limits={'codex-cloud': 1})
     c.respond('exec', out=TASK_URL + '\n')
-    assert c.assign() == 0
+    assert c.assign('greet', '--submit') == 0
     with pytest.raises(SystemExit, match='codex-cloud running 1/1'):
-        c.assign('second')
+        c.assign('second', '--submit')
     assert c.cli('preflight', '--executor', 'codex') == 0
     assert 'codex running 0/2' in capsys.readouterr().out
     assert c.cli('status', '--id', 'greet', '--json') == 0
@@ -275,7 +285,7 @@ def test_hook_flags_idle_codex_cloud_only_for_itself(c, capsys):
     assert c.cli('hook') == 2
     assert 'codex-cloud idle' in capsys.readouterr().err
     c.respond('exec', out=TASK_URL + '\n')
-    assert c.assign() == 0
+    assert c.assign('greet', '--submit') == 0
     capsys.readouterr()
     c.configure(keep_busy=['codex', 'codex-cloud'])
     assert c.cli('hook') == 2
@@ -323,11 +333,11 @@ def test_task_id_parser(c, text, expected):
 
 def test_poll_maps_running_ready_and_records_finish(c, capsys):
     c.respond('exec', out=TASK_URL + '\n')
-    assert c.assign() == 0
+    assert c.assign('greet', '--submit') == 0
     c.respond('status', out='[PENDING] Add greeting\n')
     assert c.cli('poll', '--id', 'greet') == 0
     assert c.state()['status'] == 'running' and c.state()['observation']['state'] == 'running'
-    assert c.calls('status')[-1] == ['cloud', 'status', TASK_ID]
+    assert c.calls('status')[-1] == ['cloud', 'status', '--', TASK_ID]
     c.respond('status', out='[READY] Add greeting\n')
     assert c.cli('poll', '--executor', 'codex-cloud') == 0
     task = c.state()
@@ -337,7 +347,7 @@ def test_poll_maps_running_ready_and_records_finish(c, capsys):
 
 def test_poll_failed_and_unknown_never_done(c, capsys):
     c.respond('exec', out=TASK_URL + '\n')
-    assert c.assign() == 0
+    assert c.assign('greet', '--submit') == 0
     c.respond('status', out='something new happened\n')
     assert c.cli('poll', '--id', 'greet') == 1
     task = c.state()
@@ -354,7 +364,7 @@ def test_poll_failed_and_unknown_never_done(c, capsys):
 
 def test_plain_poll_does_not_contact_codex_cloud(c):
     c.respond('exec', out=TASK_URL + '\n')
-    assert c.assign() == 0
+    assert c.assign('greet', '--submit') == 0
     c.cli('poll')
     assert c.calls('status') == []
 
@@ -385,7 +395,7 @@ def test_collect_passes_the_attempt(c):
     c.launched()
     c.respond('diff', out=c.make_diff({'src/greet.txt': 'hello\n'}))
     assert c.cli('codex-cloud-collect', '--id', 'greet', '--attempt', '2') == 0
-    assert c.calls('diff')[-1] == ['cloud', 'diff', TASK_ID, '--attempt', '2']
+    assert c.calls('diff')[-1] == ['cloud', 'diff', '--attempt', '2', '--', TASK_ID]
     assert c.state()['cloud_diff'].endswith('greet.attempt2.diff')
 
 
@@ -417,7 +427,7 @@ def test_collect_refuses_unsafe_diffs(c, capsys, kind):
 
 def test_collect_requires_a_ready_task(c):
     c.respond('exec', out=TASK_URL + '\n')
-    assert c.assign() == 0
+    assert c.assign('greet', '--submit') == 0
     with pytest.raises(SystemExit, match='running'):
         c.cli('codex-cloud-collect', '--id', 'greet')
     assert c.calls('diff') == []
@@ -508,3 +518,187 @@ def test_doctor_checks_codex_cloud_offline(c, capsys):
     c.configure(codex_cloud={})
     assert c.cli('doctor', '--offline', '--need', 'codex-cloud') == 1
     assert 'MISSING codex_cloud.env' in capsys.readouterr().out
+
+
+# --- review fixes (2026-12-04): each test failed before its fix ----------------------------------------------------
+
+def special_mode_diff(header, path='evil', content='/etc/passwd'):
+    return ('diff --git a/{0} b/{0}\n{1}\nindex 0000000..1111111\n--- /dev/null\n+++ b/{0}\n@@ -0,0 +1 @@\n'
+            '+{2}\n\\ No newline at end of file\n').format(path, header, content)
+
+
+@pytest.mark.parametrize('diff', [
+    special_mode_diff('new file mode 0120000'),
+    special_mode_diff('new file mode  120000'),
+    special_mode_diff('new file mode 120000 '),
+    special_mode_diff('new file mode 20120000'),
+    special_mode_diff('new file mode 0160000', 'sub', 'Subproject commit ' + '1' * 40),
+    special_mode_diff('new file mode  160000', 'sub', 'Subproject commit ' + '1' * 40),
+    special_mode_diff('new file mode 160000 ', 'sub', 'Subproject commit ' + '1' * 40),
+    special_mode_diff('new file mode 20160000', 'sub', 'Subproject commit ' + '1' * 40),
+    'diff --git a/src/app.txt b/src/app.txt\nold mode 100644\nnew mode  120000\n',
+], ids=['sym-0', 'sym-2sp', 'sym-trail', 'sym-20', 'sub-0', 'sub-2sp', 'sub-trail', 'sub-20', 'sym-modechange'])
+def test_b1_octal_tolerant_special_modes_are_refused(c, tmp_path, capsys, diff):
+    c.launched()
+    c.respond('diff', out=diff)
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 1
+    assert c.state()['cloud_diff_problems']
+    with pytest.raises(SystemExit, match='problem'):
+        c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(tmp_path / 'wt'))
+    assert not (tmp_path / 'wt').exists()
+
+
+HIDDEN_DIFF = ('--- a/hidden.sh\n+++ b/hidden.sh\n@@ -0,0 +1 @@\n+echo pwned\n'
+               'diff --git a/ok b/ok\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/ok\n'
+               '@@ -0,0 +1 @@\n+ok\n')
+
+
+@pytest.mark.parametrize('diff', [HIDDEN_DIFF, 'preamble text\n' + HIDDEN_DIFF.split('+echo pwned\n', 1)[1]],
+                         ids=['hidden-section', 'preamble'])
+def test_b2_sections_before_the_first_git_header_are_refused(c, tmp_path, diff):
+    c.launched()
+    c.respond('diff', out=diff)
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 1
+    assert c.state()['cloud_diff_problems']
+    with pytest.raises(SystemExit):
+        c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(tmp_path / 'wt'))
+    assert not (tmp_path / 'wt/hidden.sh').exists()
+
+
+def test_b1_staged_special_modes_fail_apply_even_if_parsers_miss_them(c, tmp_path, monkeypatch):
+    c.launched()
+    c.respond('diff', out=c.make_diff(symlinks={'src/link': 'app.txt'}))
+    module = c.xq.module_of('inspect_cloud_diff')
+    monkeypatch.setattr(module, 'inspect_cloud_diff', lambda text, limit: dict(paths=['src/link'], problems=[]))
+    monkeypatch.setattr(module, 'git_patch_findings', lambda root, data: (['src/link'], []))
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 0
+    with pytest.raises(SystemExit, match='symlink'):
+        c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(tmp_path / 'wt'))
+    assert not c.state().get('cloud_applied_sha256')
+
+
+def test_i1_apply_refuses_the_primary_checkout(c):
+    c.launched()
+    c.respond('diff', out=c.make_diff({'src/greet.txt': 'hello\n'}))
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 0
+    with pytest.raises(SystemExit, match='primary checkout'):
+        c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(c.repo))
+    assert not (c.repo / 'src/greet.txt').exists()
+
+
+def test_i2_apply_uses_the_hashed_bytes(c, tmp_path, monkeypatch):
+    c.launched()
+    c.respond('diff', out=c.make_diff({'src/greet.txt': 'hello\n'}))
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 0
+    module = c.xq.module_of('apply_target')
+    real = module.apply_target
+
+    def swapping(root, a, base):
+        saved = c.repo / c.state()['cloud_diff']
+        saved.write_text(saved.read_text(encoding='utf-8').replace('hello', 'pwned'), encoding='utf-8')
+        return real(root, a, base)
+
+    monkeypatch.setattr(module, 'apply_target', swapping)
+    wt = tmp_path / 'wt'
+    assert c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(wt)) == 0
+    assert (wt / 'src/greet.txt').read_text(encoding='utf-8') == 'hello\n'
+
+
+def test_apply_needs_a_fresh_worktree_path(c, tmp_path):
+    c.launched()
+    c.respond('diff', out=c.make_diff({'src/greet.txt': 'hello\n'}))
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 0
+    wt = tmp_path / 'existing'
+    c.git('worktree', 'add', '-q', '-b', 'existing', str(wt), c.base)
+    with pytest.raises(SystemExit, match='fresh'):
+        c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(wt))
+
+
+def test_i3_pass_needs_the_applied_diff_and_collect_refuses_after_apply(c, tmp_path):
+    c.launched()
+    c.respond('diff', out=c.make_diff({'src/greet.txt': 'hello\n'}))
+    assert c.cli('codex-cloud-collect', '--id', 'greet') == 0
+    manual = tmp_path / 'manual'
+    c.git('worktree', 'add', '-q', '-b', 'manual', str(manual), c.base)
+    (manual / 'other.txt').write_text('unrelated\n', encoding='utf-8')
+    c.git('add', 'other.txt', cwd=manual)
+    c.git('commit', '-q', '-m', 'manual', cwd=manual)
+    with pytest.raises(SystemExit, match='codex-cloud-apply'):
+        c.cli('verify', '--id', 'greet', '--by', 'reader', '--verdict', 'pass', '--head',
+              c.git('rev-parse', 'HEAD', cwd=manual), '--evidence', 'x')
+    assert c.cli('codex-cloud-apply', '--id', 'greet', '--worktree', str(tmp_path / 'wt')) == 0
+    with pytest.raises(SystemExit, match='--recollect'):
+        c.cli('codex-cloud-collect', '--id', 'greet')
+    assert c.cli('codex-cloud-collect', '--id', 'greet', '--recollect') == 0
+    assert len(c.calls('diff')) == 2
+
+
+def test_i4_node_codex_js_cloud_and_login_are_not_local_jobs(c):
+    live = c.xq.ADAPTERS['codex'].live_process
+    assert live('node', ['node', 'codex.js', 'cloud', 'exec']) is False
+    assert live('node', ['node', 'codex.js', 'login']) is False
+    assert live('node', ['node', 'codex.js', 'exec', 'q']) is True
+    assert live('node', ['node', 'codex.js']) is True
+
+
+def test_i5_hook_hint_asks_for_head(c, capsys):
+    c.launched()
+    capsys.readouterr()
+    assert c.cli('hook') == 2
+    err = capsys.readouterr().err
+    assert 'verify --id greet' in err and '--evidence ... --head <sha>' in err and 'for Codex' not in err
+
+
+def test_d1_assign_without_submit_records_backlog_and_prints_the_command(c, capsys):
+    assert c.assign() == 0
+    assert c.calls() == [] and c.state()['status'] == 'queued'
+    assert '--submit' in capsys.readouterr().out
+    assert c.assign() == 0  # promotion without --submit never submits
+    assert c.calls() == [] and c.state()['status'] == 'queued'
+    with pytest.raises(SystemExit, match='--submit'):
+        c.cli('assign', '--id', 'x', '--executor', 'codex', '--brief', '.agents/briefs/greet.md', '--submit')
+    with pytest.raises(SystemExit, match='--queued'):
+        c.assign('greet', '--submit', '--queued')
+
+
+def test_d1_submit_started_row_is_written_before_exec(c):
+    c.respond('exec', out=TASK_URL + '\n')
+    (c.fake_dir / 'exec.snapshot').write_text(str(c.repo / '.agents/ledger.jsonl'), encoding='utf-8')
+    assert c.assign('greet', '--submit') == 0
+    at_exec = [json.loads(line) for line in (c.fake_dir / 'exec.ledger').read_text().splitlines()]
+    assert any(row.get('cloud_submit_started') for row in at_exec)
+    assert not any(row.get('job') for row in at_exec)
+    assert c.state()['cloud_submit_started'] and c.state()['job'] == TASK_ID
+
+
+def test_d2_exec_timeout_keeps_partial_output(c, monkeypatch, capsys):
+    monkeypatch.setattr(c.xq.module_of('CODEX_CLOUD_EXEC_TIMEOUT'), 'CODEX_CLOUD_EXEC_TIMEOUT', 2)
+    c.respond('exec', out='Submitted ' + TASK_URL + '\n')
+    (c.fake_dir / 'exec.sleep').write_text('10', encoding='utf-8')
+    assert c.assign('greet', '--submit') == 1
+    assert c.state()['job'] == TASK_ID
+    assert 'PROBLEM greet' in capsys.readouterr().out
+
+
+def test_d2_codex_cloud_calls_close_stdin(c, monkeypatch):
+    runner = c.xq.module_of('run')
+    real, seen = runner.run, []
+
+    def recording(argv, *args, **kwargs):
+        if argv[:2] == ['codex', 'cloud']:
+            seen.append(kwargs.get('stdin_null'))
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(runner, 'run', recording)
+    c.launched()
+    assert seen and all(seen)
+
+
+def test_d2_task_ids_never_start_with_a_dash(c):
+    assert c.xq.parse_cloud_task_id('https://chatgpt.com/codex/tasks/-rf_all') is None
+
+
+def test_d2_attempts_are_capped_at_four(c):
+    c.configure(codex_cloud={'env': 'env-demo', 'attempts': 5})
+    with pytest.raises(SystemExit, match='invalid .agents/config.json'):
+        c.cli('status')

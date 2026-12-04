@@ -79,7 +79,7 @@ DESCRIPTION = """Offline executor ledger (stdlib, Python 3.8+).
 
 Use the project's own ledger/queue when it already has one. xq records work, never
 starts executors, sends files, commits, pushes, merges, or invents tasks. The one
-exception: assign --executor codex-cloud submits the recorded task (codex cloud exec).
+exception: assign --executor codex-cloud --submit submits the recorded task (codex cloud exec).
 poll and doctor query installed tools; cloud commands fetch refs from the configured origin.
 """
 
@@ -129,6 +129,8 @@ def add_setup_commands(command, task_id):
     s.add_argument('--force', action='store_true', help='start a new attempt over unverified finished work; also '
                                                          'bypasses an enforced brief_lint or stale_base refusal')
     s.add_argument('--prompt', help='composed prompt file actually launched (from compose); records prompt_sha256')
+    s.add_argument('--submit', action='store_true', help='codex-cloud: submit the task now with codex cloud exec '
+                   '(without it, the task is recorded as queued backlog)')
     s.add_argument('--dry-run', action='store_true', help='codex-cloud: print the exact codex cloud exec command and '
                    'the composed prompt path; record and submit nothing')
     s = command('brief-lint', 'check a brief: one Result:, final ## Acceptance with Files:/Checks:/Notes:, '
@@ -241,6 +243,8 @@ def add_executor_commands(command):
                 'paths and problems; never applies it', cmd_codex_cloud_collect)
     s.add_argument('--id', required=True, help='codex-cloud task id')
     s.add_argument('--attempt', type=positive_attempt, help='best-of-N attempt to collect (codex cloud diff --attempt)')
+    s.add_argument('--recollect', action='store_true', help='collect again although a collected diff was already '
+                   'applied (the next pass then needs the new diff applied)')
     s = command('codex-cloud-apply', 'git apply -3 a collected codex-cloud diff (sha256 re-checked) in a worktree at '
                 'the recorded base; never commits', cmd_codex_cloud_apply)
     s.add_argument('--id', required=True, help='codex-cloud task id')

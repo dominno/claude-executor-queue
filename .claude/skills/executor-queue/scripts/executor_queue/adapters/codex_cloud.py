@@ -133,11 +133,30 @@ def recorded_query(task):
     return raw.decode('utf-8')
 
 
+def submit_command(a):
+    return 'python3 xq.py assign --id {} --executor codex-cloud --brief {} --submit'.format(a.id, shlex.quote(a.brief))
+
+
+def start_submission(root, tid):
+    """Under the ledger lock: check the task is recorded and unsubmitted, then write the submit_started receipt
+    before any remote call; returns the task."""
+    with ledger.ledger_lock(root):
+        task = ledger.state(root).get(tid, {})
+        if (task.get('executor') != CODEX_CLOUD or task.get('status') != 'running' or task.get('job') or
+                task.get('cloud_submit_started')):
+            fail('{} is not a recorded, unsubmitted codex-cloud task; nothing was submitted'.format(tid))
+        append(root, dict(event='seen', id=tid, cloud_submit_started=ledger.now()))
+    return task
+
+
 def submit_cloud_task(root, a, dry_run=False):
-    """Run codex cloud exec for the recorded assignment and record its receipt (task id or PROBLEM)."""
+    """Run codex cloud exec for the recorded assignment (assign --submit) and record its receipt: submit_started
+    before the call, then the task id or a PROBLEM. Without --submit the task stays queued."""
     if a.queued:
         if dry_run:
             print('queued: nothing would be submitted')
+        else:
+            print('{}: recorded as queued, not submitted; submit it with: {}'.format(a.id, submit_command(a)))
         return 0
     if dry_run:
         fields = a.prepared
@@ -146,10 +165,9 @@ def submit_cloud_task(root, a, dry_run=False):
         print('base {} (origin {}), prompt sha256 {}; nothing recorded'.format(
             short(fields['base']), fields['branch'], fields['prompt_sha256'][:12]))
         return 0
-    task = ledger.state(root).get(a.id, {})
-    if task.get('executor') != CODEX_CLOUD or task.get('status') != 'running' or task.get('job'):
-        fail('{} is not a recorded, unsubmitted codex-cloud task; nothing was submitted'.format(a.id))
-    result = runner.run(exec_argv(task, recorded_query(task)), cwd=str(root), timeout=CODEX_CLOUD_EXEC_TIMEOUT)
+    query = recorded_query(ledger.state(root).get(a.id, {'id': a.id}))
+    task = start_submission(root, a.id)
+    result = runner.run(exec_argv(task, query), cwd=str(root), timeout=CODEX_CLOUD_EXEC_TIMEOUT, stdin_null=True)
     output, digest = write_cloud_file(root, a.id + '.exec.txt', 'exit: {}\n--- stdout\n{}\n--- stderr\n{}'.format(
         result.returncode, result.stdout, result.stderr))
     job = parse_cloud_task_id(result.stdout + '\n' + result.stderr)
@@ -187,7 +205,8 @@ def cloud_status_rows(root, task, quiet, notes):
         print('PROBLEM {0}: no Codex Cloud task id recorded (see {1}); find it with codex cloud list, then '
               'finish --id {0} --status failed and assign a fresh id'.format(tid, task.get('cloud_exec_output')))
         return [], 1
-    result = runner.run(['codex', 'cloud', 'status', job], cwd=str(root), timeout=CODEX_CLOUD_STATUS_TIMEOUT)
+    result = runner.run(['codex', 'cloud', 'status', '--', job], cwd=str(root), timeout=CODEX_CLOUD_STATUS_TIMEOUT,
+                        stdin_null=True)
     output, _ = write_cloud_file(root, tid + '.status.txt', 'exit: {}\n--- stdout\n{}\n--- stderr\n{}'.format(
         result.returncode, result.stdout, result.stderr))
     state, label = parse_cloud_status(result.stdout)
@@ -242,7 +261,8 @@ def codex_cloud_doctor_checks(root, a, check, settings):
     if a.offline or not (codex and env):
         print('SKIP Codex Cloud environment probe ({})'.format('--offline' if a.offline else 'needs codex and env'))
         return
-    probe = runner.run(['codex', 'cloud', 'list', '--env', env, '--limit', '1', '--json'], cwd=str(root), timeout=60)
+    probe = runner.run(['codex', 'cloud', 'list', '--env', env, '--limit', '1', '--json'], cwd=str(root), timeout=60,
+                       stdin_null=True)
     check('Codex Cloud environment', probe.returncode == 0, 'reachable' if probe.returncode == 0 else
           short_reason(probe.stderr or probe.stdout) or 'exit {}'.format(probe.returncode),
           'codex login; check the environment id with codex cloud list')
@@ -261,6 +281,9 @@ def cloud_check_verified_head(root, t, a, head, checkout, next_verify):
     if not t.get('cloud_diff_sha256') or t.get('cloud_diff_problems'):
         fail('{0} has no clean collected diff; run xq.py codex-cloud-collect --id {0} and inspect it before a '
              'pass'.format(t['id']))
+    if t.get('cloud_applied_sha256') != t['cloud_diff_sha256'] or not t.get('worktree'):
+        fail('{0}: the collected diff (sha256 {1}) is not the one xq.py codex-cloud-apply --id {0} applied; apply '
+             'it, review and commit it in that worktree, then verify'.format(t['id'], t['cloud_diff_sha256'][:12]))
     if t.get('base'):
         check_beyond_base(root, t, head, checkout, next_verify)
 
@@ -270,9 +293,10 @@ class CodexCloudAdapter(ExecutorAdapter):
     diff the lead collects, applies in a worktree at the recorded base, commits and verifies."""
     name = CODEX_CLOUD
     submits = True
+    verify_needs_head = True
     observes_running_only = True
     delivery_label = 'recorded Codex Cloud'
-    queued_hint = 'submit it: assign --id {0} --executor codex-cloud --brief <b> (xq runs codex cloud exec)'
+    queued_hint = 'submit it: assign --id {0} --executor codex-cloud --brief <b> --submit (runs codex cloud exec)'
     heartbeat_fields = ('cloud_status',)
     prepare_assign = staticmethod(prepare_cloud_assign)
     submit = staticmethod(submit_cloud_task)
@@ -312,7 +336,7 @@ class CodexCloudAdapter(ExecutorAdapter):
     def check_wait(tid, task):
         if task.get('status') == 'queued':
             fail('{0} is queued (not submitted); nothing to wait for. Submit: assign --id {0} --executor codex-cloud '
-                 '--brief <b>'.format(tid))
+                 '--brief <b> --submit'.format(tid))
 
     @staticmethod
     def check_merge_head(root, task, head):
