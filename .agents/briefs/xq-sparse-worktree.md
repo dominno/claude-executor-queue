@@ -1,0 +1,14 @@
+# xq-sparse-worktree: `xq worktree` creates a task worktree with a cone sparse checkout
+Domain: system
+Result: a new `xq worktree --id <id> --brief <brief.md> [--base <ref>] [--full]` command creates the task worktree with a cone sparse checkout of the configured base directories plus the directories named in the brief's `Files:` line (full checkout with `--full` or when unconfigured), covered by tests.
+
+Context: in a consumer repository (ai_video_studio) every task worktree is a full checkout of 1.5 GB, of which ~1.1 GB is evidence files and media the code task never reads; a cone sparse checkout of the code directories measured 40 MB. Three parallel Codex tasks then cost 4.5 GB and repeatedly pushed free disk under the `min_free_gb` preflight floor (6 GiB). xq already treats sparse worktrees correctly at finish/verify (`adapters/codex_worktree.py` `sparse_absent`, `worktree_scan`; `references/codex.md` line ~170), but creating the worktree is left to the user (`git worktree add`). Add creation to the generic skill (stdlib only, Python 3.8+): `git worktree add --no-checkout -b <branch> <path> <base>` (base default `main` or the configured main branch), `git -C <path> sparse-checkout set --cone <dirs>`, `git -C <path> checkout`; directories are repository-relative, deduplicated, and only those that exist at `<base>` (a path named in `Files:` that does not exist yet contributes its nearest existing parent directory); tokens in `Files:` are the backticked paths; prose and globs are ignored except that a glob contributes its directory before the first wildcard. Config keys (document them in `references/configuration.md` and `assets/config.full.json`): `worktree.dir` (default `../<repo>-worktrees`), `worktree.branch_prefix` (default `codex/`), `worktree.sparse_base` (default none → full checkout, so existing installs behave as before). Print the created path and the sparse directory list; refuse an existing path or branch; never delete anything. Update `references/codex.md` (how to start a task), `SKILL.md` command list, `CHANGELOG.md` (3.10.0) and the version where it is kept. Do not commit.
+
+1. Tests first in `tests/test_xq_worktree.py` with temp git repos: sparse set from base + Files paths; a new file's parent used; `--full`; no `sparse_base` → full; existing path refused; a later `xq verify`-style scan of the sparse worktree reports no deleted files.
+2. Implement the command (new module under `cli/commands/` or an adapter, following the package layout and `tests/test_architecture.py`).
+3. The full test suite passes.
+
+## Acceptance
+Files: `.claude/skills/executor-queue/scripts/executor_queue/` (new command, parser entry), `tests/test_xq_worktree.py`, `.claude/skills/executor-queue/references/codex.md`, `references/configuration.md`, `assets/config.full.json`, `SKILL.md`, `CHANGELOG.md`, `xq-sparse-worktree-notes.md`
+Checks: `python3 -m pytest -q tests` (the lead runs it)
+Notes: `xq-sparse-worktree-notes.md`
