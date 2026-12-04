@@ -108,7 +108,7 @@ def header_line(entry, line):
 
 
 def diff_entries(text):
-    """One entry per changed file: {'paths', 'added' bytes, 'problems', 'header' path}."""
+    """One entry per diff section: {'paths', 'added' bytes, 'problems', 'header' path}."""
     lines = text.split('\n')
     # Git diffs open every file with `diff --git`; a plain unified diff opens one with a ---/+++ pair.
     plain = not any(line.startswith('diff --git ') for line in lines)
@@ -134,6 +134,7 @@ def inspect_cloud_diff(text, max_file_bytes):
     """{'paths': sorted changed paths, 'problems': reasons the diff must not be applied}. Symlinks, submodule
     pointers, unsafe paths, files adding more than max_file_bytes and binary changes without data are problems."""
     paths_found, sources, problems = set(), set(), []
+    added_by_path = {}
     entries = diff_entries(text)
     lines = text.split('\n')
     first = next((i for i, line in enumerate(lines) if line.startswith('diff --git ')), None)
@@ -147,12 +148,14 @@ def inspect_cloud_diff(text, max_file_bytes):
         for path in sorted(names):
             if unsafe_diff_path(path):
                 problems.append('{}: unsafe path'.format(display_name(path)[:200]))
+            added_by_path[path] = added_by_path.get(path, 0) + entry['added']
         problems += ['{}: {}'.format(display_name(label)[:200], problem) for problem in entry['problems']]
-        if entry['added'] > max_file_bytes:
-            problems.append('{}: {} bytes added (max {}; config codex_cloud.max_file_bytes)'.format(
-                display_name(label)[:200], entry['added'], max_file_bytes))
         paths_found |= names
         sources |= entry['sources']
+    for path, added in sorted(added_by_path.items()):
+        if added > max_file_bytes:
+            problems.append('{}: {} bytes added (max {}; config codex_cloud.max_file_bytes)'.format(
+                display_name(path)[:200], added, max_file_bytes))
     if not entries:
         problems.append('empty diff: Codex Cloud returned no file changes')
     return dict(paths=sorted(paths_found), problems=problems, sources=sorted(sources))
@@ -234,15 +237,15 @@ def collect_cloud_diff(root, a):
         fail('{0}: a collected diff was already applied in {1}; pass --recollect to collect again (the next pass '
              'then needs the new diff applied)'.format(a.id, display_name(str(task.get('worktree')))))
     attempt = ['--attempt', str(a.attempt)] if a.attempt else []
-    result = runner.run(['codex', 'cloud', 'diff', *attempt, '--', task['job']], cwd=str(root),
-                        timeout=CODEX_CLOUD_DIFF_TIMEOUT, stdin_null=True)
+    result = runner.run_bytes(['codex', 'cloud', 'diff', *attempt, '--', task['job']], cwd=str(root),
+                              timeout=CODEX_CLOUD_DIFF_TIMEOUT)
     if result.returncode:
         fail('codex cloud diff {} failed (exit {}): {}; nothing recorded'.format(
-            task['job'], result.returncode, short_reason(result.stderr or result.stdout)))
+            task['job'], result.returncode, short_reason(result.stderr or runner.captured_text(result.stdout))))
     name = a.id + ('.attempt{}'.format(a.attempt) if a.attempt else '') + '.diff'
     saved, digest = write_cloud_file(root, name, result.stdout)
     limit = config(root).get('codex_cloud', {}).get('max_file_bytes', CODEX_CLOUD_MAX_FILE_BYTES)
-    found = diff_findings(root, result.stdout.encode('utf-8'), limit)
+    found = diff_findings(root, result.stdout, limit)
     brief = task_brief(root, task)
     sensitive = [path for path in found['paths'] if sensitive_path(path, a.id, brief)]
     append_checked(root, [dict(event='seen', id=a.id, cloud_diff=saved, cloud_diff_sha256=digest,
@@ -282,23 +285,49 @@ def recorded_diff(root, task):
     return data, digest
 
 
-def apply_target(root, a, base):
-    """A fresh worktree created at base (never the primary checkout, never an existing path)."""
+def cloud_apply_branch(root, branch, digest):
+    """A diff-specific, unused branch; an identical recollect or a hash-prefix collision gets a numeric suffix."""
+    stem, number = branch + '-' + digest[:12], 1
+    while True:
+        candidate = stem if number == 1 else stem + '-' + str(number)
+        result = runner.run(['git', 'show-ref', '--verify', '--quiet', 'refs/heads/' + candidate], cwd=str(root))
+        if result.returncode == 1:
+            return candidate
+        if result.returncode:
+            fail('cannot check apply branch {}: {}'.format(candidate, short_reason(result.stderr)))
+        number += 1
+
+
+def apply_target(root, a, base, digest):
+    """(checkout, branch) freshly created at base, outside the primary checkout and never at an existing path."""
     target, branch = task_worktree_target(root, config(root).get('worktree', {}), a.id)
     path = Path(a.worktree) if a.worktree else target
     if not path.is_absolute():
         fail('--worktree must be an absolute path')
-    if same_worktree(str(path), str(root)):
-        fail('codex-cloud-apply never applies in the primary checkout {}; omit --worktree or name a new path'.format(
+    path = path.parent.resolve() / path.name
+    if same_worktree(str(path), str(root)) or root.resolve() in path.resolve().parents:
+        fail('codex-cloud-apply never applies in or under the primary checkout {}; omit --worktree or name a new path'.format(
             display_name(str(root))))
     if os.path.lexists(str(path)):
         fail('{} exists; codex-cloud-apply applies only into a fresh worktree it creates at the recorded base: '
              'pass a new --worktree path'.format(display_name(str(path))))
-    if not runner.run(['git', 'show-ref', '--verify', '--quiet', 'refs/heads/' + branch], cwd=str(root)).returncode:
-        fail('branch {} already exists; pass a new --worktree path or delete that branch after checking it'.format(
-            branch))
+    branch = cloud_apply_branch(root, branch, digest)
     worktree_git(root, 'worktree', 'add', '-b', branch, str(path), base, timeout=600)
-    return str(path.resolve())
+    return str(path.resolve()), branch
+
+
+def cleanup_cloud_apply(root, tid, checkout, branch):
+    """Remove only this apply's fresh worktree and branch; record leftovers if Git refuses cleanup."""
+    for args in (('worktree', 'remove', '--force', '--', checkout), ('branch', '-D', '--', branch)):
+        result = runner.run(['git', *WORKTREE_GIT_CONFIG, *args], cwd=str(root), env=worktree_env(), timeout=600)
+        if result.returncode:
+            error = short_reason(result.stderr or result.stdout, 400)
+            append(root, dict(event='seen', id=tid, worktree=checkout, cloud_applied_sha256=None,
+                              cloud_applied_branch=None,
+                              cloud_apply_cleanup=dict(worktree=checkout, branch=branch, error=error)))
+            print('PROBLEM {}: apply cleanup failed: {}; worktree and branch recorded for cleanup'.format(tid, error))
+            return
+    print('{}: removed refused apply worktree {} and branch {}'.format(tid, display_name(checkout), branch))
 
 
 def staged_problems(checkout, base, allowed):
@@ -325,17 +354,19 @@ def apply_cloud_diff(root, a):
     if found['problems']:
         fail('{} collected diff has problem(s): {}; it is never applied'.format(
             a.id, listed_paths(found['problems'], 3)))
-    checkout = apply_target(root, a, task['base'])
-    result = runner.run_input(['git', *WORKTREE_GIT_CONFIG, 'apply', '--3way', '--whitespace=nowarn', '-'], data,
-                              cwd=checkout, env=worktree_env(), timeout=CODEX_CLOUD_APPLY_TIMEOUT)
-    if result.returncode:
-        fail('git apply -3 failed in {}: {}; that worktree is left for inspection (nothing recorded)'.format(
-            display_name(checkout), short_reason(result.stderr, 400)))
-    staged = staged_problems(checkout, task['base'], set(found['paths']))
-    if staged:
-        fail('{}: refused after git apply in {}: {}; that worktree is left for inspection (nothing recorded)'.format(
-            a.id, display_name(checkout), listed_paths(staged, 5)))
-    append(root, dict(event='seen', id=a.id, worktree=checkout, cloud_applied_sha256=digest))
+    checkout, branch = apply_target(root, a, task['base'], digest)
+    try:
+        result = runner.run_input(['git', *WORKTREE_GIT_CONFIG, 'apply', '--3way', '--whitespace=nowarn', '-'], data,
+                                  cwd=checkout, env=worktree_env(), timeout=CODEX_CLOUD_APPLY_TIMEOUT)
+        if result.returncode:
+            fail('git apply -3 failed in {}: {}'.format(display_name(checkout), short_reason(result.stderr, 400)))
+        staged = staged_problems(checkout, task['base'], set(found['paths']))
+        if staged:
+            fail('{}: refused after git apply in {}: {}'.format(a.id, display_name(checkout), listed_paths(staged, 5)))
+    except BaseException:
+        cleanup_cloud_apply(root, a.id, checkout, branch)
+        raise
+    append(root, dict(event='seen', id=a.id, worktree=checkout, cloud_applied_sha256=digest, cloud_applied_branch=branch))
     wt = shlex.quote(checkout)
     print('{}: applied {} in {} at base {} (staged, not committed)'.format(a.id, task['cloud_diff'], checkout,
                                                                          short(task['base'])))

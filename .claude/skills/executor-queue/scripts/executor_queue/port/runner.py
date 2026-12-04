@@ -19,8 +19,8 @@ GIT_NETWORK_TIMEOUT = 300
 
 # --- PORT: process runner -----------------------------------------------------------------------------------------
 
-# Every external process (git, the Codex companion, agy-bridge, ps/PowerShell) starts through run() or,
-# for a bounded streaming read, open_process(): the one place tests stub to fake a process.
+# Every external process (git, the Codex companion, agy-bridge, ps/PowerShell) starts through run(), run_input(),
+# run_bytes() or, for a bounded streaming read, open_process(): the place tests stub to fake a process.
 
 def process_env(argv, env):
     if argv and argv[0] == 'git':
@@ -69,6 +69,20 @@ def run_input(argv, data, cwd=None, timeout=30, env=None):
         return subprocess.CompletedProcess(argv, 1, '', str(exc))
     return subprocess.CompletedProcess(argv, result.returncode, captured_text(result.stdout),
                                        captured_text(result.stderr))
+
+
+def run_bytes(argv, cwd=None, timeout=30, env=None):
+    """Capture stdout as exact bytes with an empty stdin; stderr stays text, including on start/timeout errors."""
+    try:
+        result = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=timeout, env=process_env(argv, env))
+    except subprocess.TimeoutExpired as exc:
+        stderr = captured_text(exc.stderr)
+        return subprocess.CompletedProcess(argv, 1, exc.stdout or b'',
+                                           stderr + ('\n' if stderr else '') + str(exc))
+    except OSError as exc:
+        return subprocess.CompletedProcess(argv, 1, b'', str(exc))
+    return subprocess.CompletedProcess(argv, result.returncode, result.stdout, captured_text(result.stderr))
 
 
 def open_process(argv, cwd=None, env=None):

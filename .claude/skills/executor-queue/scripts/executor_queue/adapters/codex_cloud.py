@@ -37,11 +37,11 @@ CLOUD_OPTIONS_REFUSAL = ('assign --executor codex-cloud takes no --{}: xq compos
 
 
 def write_cloud_file(root, name, text):
-    """Write text to .agents/review/codex-cloud/<name> (private, excluded from Git); (repo-relative path, sha256)."""
+    """Write text or bytes to private .agents/review/codex-cloud/<name>; (repo-relative path, sha256)."""
     folder = root / CLOUD_REVIEW_DIR
     paths.safe_path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    raw = text.encode('utf-8')
+    raw = text if isinstance(text, bytes) else text.encode('utf-8')
     with paths.safe_open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 'wb') as stream:
         stream.write(raw)
     return CLOUD_REVIEW_DIR + '/' + name, hashlib.sha256(raw).hexdigest()
