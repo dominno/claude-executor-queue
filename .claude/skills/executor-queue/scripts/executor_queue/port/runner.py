@@ -1,7 +1,6 @@
 """The process runner (PORT): the one place every external process starts, Git helpers for executor worktrees
 and the live executor process count."""
 
-from collections import deque
 import json
 import os
 from pathlib import Path
@@ -199,7 +198,12 @@ def failure_log_tail(path):
         if path.name.startswith('.env'):
             return None
         with paths.safe_open(path, os.O_RDONLY, 'r', encoding='utf-8', errors='replace') as stream:
-            return ''.join(deque(stream, maxlen=20)).strip() or None
+            tail = []
+            for line in stream:
+                tail.append(line)
+                if len(tail) > 20:
+                    del tail[0]
+            return ''.join(tail).strip() or None
     except (OSError, ValueError, TypeError, SystemExit):
         return None
 
