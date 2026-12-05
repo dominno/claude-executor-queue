@@ -147,6 +147,10 @@ def cmd_hook(a):
     root = ledger.repo_root()
     all_tasks = list(ledger.state(root).values())
     tasks = [t for t in all_tasks if not t.get('closed') and not t.get('imported')]
+    for task in all_tasks:
+        if task.get('merged') and task.get('worktree') and Path(task['worktree']).exists():
+            print('WARN merged task {} worktree still exists: {}'.format(
+                display_name(task['id']), display_name(task['worktree'])), file=sys.stderr)
     problems = []
     unverified = [t['id'] for t in tasks if t.get('status') in ('done', 'failed', 'blocked') and not t.get('verdict')]
     if unverified:

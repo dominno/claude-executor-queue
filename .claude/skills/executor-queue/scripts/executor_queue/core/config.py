@@ -87,7 +87,7 @@ def config(root):
              'import_map: {}; max_swap_gb/min_free_mem_gb: finite nonnegative GiB; idle_block_every: duration '
              'such as 30m or 1h; extra_checks: list of command strings; extra_checks_timeout: duration; '
              'prune: idle_hours/pressure_idle_hours finite nonnegative hours, auto_on_pressure/on_merge boolean, '
-             'keep_file/receipt_dir repo-relative paths, keep_if_command command string or argv list; '
+             'keep_file/receipt_dir repo-relative paths, keep_if_command/salvage_command command string or argv list; '
              'worktree: dir nonempty path, branch_prefix string, sparse_base null or repo-relative directory list; '
              'codex_cloud: {{"env": "<environment id or name>", "attempts": 1-4, "branch": "<branch>", '
              '"max_file_bytes": positive integer, "smoke": commands/required_env/forbidden_env_patterns/'
@@ -200,10 +200,11 @@ def check_prune_config(data):
         if key in value and (not isinstance(value[key], str) or not value[key].strip() or
                              not repo_relative(value[key]) or '.git' in Path(value[key]).parts):
             raise ValueError()
-    command = value.get('keep_if_command')
-    if 'keep_if_command' in value and not ((isinstance(command, str) and command.strip()) or
-                                          (nonempty_strings(command) and command)):
-        raise ValueError()
+    for key in ('keep_if_command', 'salvage_command'):
+        command = value.get(key)
+        if key in value and not ((isinstance(command, str) and command.strip()) or
+                                 (nonempty_strings(command) and command)):
+            raise ValueError()
 
 
 def check_admission_config(data):

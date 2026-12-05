@@ -552,3 +552,79 @@ def test_cleanup_failure_never_fails_a_recorded_merge(p, failure, capsys):
         row, = p.receipt()['worktrees']
         assert row['decision'] == 'error'
         assert 'git worktree remove refused' in out
+
+
+@pytest.mark.parametrize('outcome', ['success', 'failure', 'timeout', 'still-kept', 'absent', 'open', 'idle'])
+def test_merge_salvage_contract(p, outcome, capsys):
+    wt = p.wt('with space')
+    p.task(wt, status='verified')
+    leftover = wt / 'ignored'
+    leftover.mkdir()
+    (leftover / 'scratch').write_text('preserve me')
+    salvage = [sys.executable, '-c',
+               'import pathlib,sys; p=pathlib.Path(sys.argv[1]); '
+               '(pathlib.Path.cwd() / "salvaged").write_text((p / "ignored/scratch").read_text()); '
+               '(p / "ignored/scratch").unlink()']
+    keep = [sys.executable, '-c',
+            'import pathlib,sys; raise SystemExit(int((pathlib.Path(sys.argv[1]) / "ignored/scratch").exists()))']
+    settings = dict(keep_if_command=keep)
+    if outcome != 'absent':
+        settings['salvage_command'] = salvage
+    p.configure(prune=settings)
+    if outcome == 'open':
+        p.task(wt, status='verified', tid='other')
+    calls = []
+    real_run = p.xq.run
+
+    def run(argv, **kwargs):
+        if argv[:len(salvage)] == salvage:
+            calls.append(argv)
+            assert kwargs['cwd'] == p.repo
+            assert 0 < kwargs['timeout'] <= 300
+            assert not kwargs.get('shell')
+            if outcome in ('failure', 'timeout'):
+                return SimpleNamespace(returncode=124 if outcome == 'timeout' else 1,
+                                       stdout='', stderr='timeout' if outcome == 'timeout' else 'failed')
+            if outcome == 'still-kept':
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+        return real_run(argv, **kwargs)
+
+    p.monkeypatch.setattr(p.xq.module_of('run'), 'run', run)
+    if outcome == 'idle':
+        assert p.cli('prune', '--execute') == 0
+    else:
+        assert p.cli('merge', '--id', 't', '--commit', p.base) == 0
+        assert p.xq.state(p.repo)['t']['merged'] == p.base
+    assert bool(calls) is (outcome not in ('absent', 'open', 'idle'))
+    assert wt.exists() is (outcome != 'success')
+    if outcome == 'success':
+        assert (p.repo / 'salvaged').read_text() == 'preserve me'
+        row, = p.receipt()['worktrees']
+        assert row['salvage']['command'] == salvage
+        assert row['decision'] == 'removed'
+    if outcome in ('failure', 'timeout'):
+        assert 'salvage_command' in capsys.readouterr().out
+        assert p.receipt()['worktrees'][0]['salvage']['returncode'] in (1, 124)
+
+
+def test_hook_warns_per_merged_worktree_without_blocking(p, capsys):
+    import io
+    for tid in ('one', 'two'):
+        p.task(p.wt(tid), tid=tid)
+    missing = p.wt('missing')
+    p.task(missing, tid='missing')
+    p.git('worktree', 'remove', str(missing))
+    p.monkeypatch.setattr(sys, 'stdin', io.StringIO('{}'))
+    assert p.cli('hook') == 0
+    lines = [line for line in capsys.readouterr().err.splitlines() if 'merged task' in line]
+    assert len(lines) == 2
+    assert all('WARN' in line for line in lines)
+    assert any('one' in line for line in lines)
+    assert any('two' in line for line in lines)
+
+
+@pytest.mark.parametrize('command', [None, [], 1, ['']])
+def test_invalid_salvage_config(p, command):
+    p.configure(prune=dict(salvage_command=command))
+    with pytest.raises(SystemExit, match='prune'):
+        p.cli('prune')

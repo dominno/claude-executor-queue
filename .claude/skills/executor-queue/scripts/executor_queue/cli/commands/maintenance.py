@@ -262,6 +262,29 @@ def unchanged_prune_receipt(directory, plan):
     return None
 
 
+def salvage_merged_entry(root, row, rows, main, tasks, settings, protected, entry):
+    command = settings.get('salvage_command')
+    if not command or not entry['reason'].startswith('keep_if_command returned'):
+        return entry
+    if any(not t.get('merged') and not t.get('closed') and
+           same_worktree(t.get('worktree'), row['worktree']) for t in tasks):
+        entry['reason'] = 'other open task assigned in worktree'
+        return entry
+    argv = shlex.split(command) if isinstance(command, str) else list(command)
+    result = runner.run(argv + [row['worktree']], cwd=root, timeout=30, stdin_null=True)
+    salvage = dict(command=argv, returncode=result.returncode)
+    if result.returncode:
+        entry.update(reason='salvage_command returned non-zero or could not run: ' +
+                     result.stderr.strip()[:500])
+    else:
+        rows = prune_worktrees(root)
+        row = next(r for r in rows if same_worktree(r['worktree'], entry['path']))
+        entry = prune_entry(root, row, rows, main, tasks, settings,
+                            False, 0, protected, merged_only=True)
+    entry['salvage'] = salvage
+    return entry
+
+
 def prune_merged_worktree(root, task):
     """Best-effort cleanup after the merge event is durable; the caller holds the ledger lock."""
     entry, path = {}, None
@@ -281,6 +304,8 @@ def prune_merged_worktree(root, task):
         protected = (Path.cwd(), path.parent)
         entry = prune_entry(root, row, rows, main, list(ledger.state(root).values()), settings,
                             False, 0, protected, merged_only=True)
+        entry = salvage_merged_entry(root, row, rows, main, list(ledger.state(root).values()),
+                                     settings, protected, entry)
         if entry['decision'] == 'would remove':
             prune_remove(root, row, entry, receipt, path)
         else:
