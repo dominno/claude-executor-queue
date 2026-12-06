@@ -310,7 +310,7 @@ def test_merge_validates_commit_even_with_force(q):
     finish(q)
     verify(q)
     with pytest.raises(SystemExit, match='commit|git'):
-        q.cli('merge', '--id', 'local', '--commit', 'f' * 40, '--force')
+        q.cli('merge', '--id', 'local', '--commit', 'f' * 40, '--force', '--reason', 'Fixture reconciliation')
 
 
 @pytest.mark.parametrize('tid', ['../evil', '-option', 'a/b', 'a' * 121, 'x y'])
@@ -846,7 +846,7 @@ def test_collected_report_content_changes_even_if_status_same(q, capsys):
 
 def test_force_evidence_limit_and_partial_line_recovery(q):
     q.assign()
-    q.cli('verify', '--id', 'local', '--by', 'reader', '--verdict', 'pass', '--evidence', 'x' * 9000, '--force')
+    q.cli('verify', '--id', 'local', '--by', 'reader', '--verdict', 'pass', '--evidence', 'x' * 9000, '--force', '--reason', 'Fixture reconciliation')
     assert len(q.xq.events(q.repo)[-1]['evidence']) == 8000
     path = q.repo / '.agents/ledger.jsonl'
     with path.open('a') as f:
@@ -1088,9 +1088,9 @@ def test_review_02_reprint_plain_cloud_assignment_has_clean_error(q):
 def test_review_03_envelope_refuses_id_with_only_forced_event(q, event):
     if event == 'verify':
         q.cli('verify', '--id', 'a', '--by', 'reader', '--verdict', 'pass',
-              '--evidence', 'reconciled', '--force')
+              '--evidence', 'reconciled', '--force', '--reason', 'Fixture reconciliation')
     else:
-        q.cli('merge', '--id', 'a', '--commit', q.base, '--force')
+        q.cli('merge', '--id', 'a', '--commit', q.base, '--force', '--reason', 'Fixture reconciliation')
     before = q.xq.events(q.repo)
     with pytest.raises(SystemExit, match='already.*new id'):
         q.envelope('b', 'a')
@@ -1508,7 +1508,7 @@ def test_review_small_04_duplicate_merge_requires_force(q):
     with pytest.raises(SystemExit, match='already merged'):
         q.cli('merge', '--id', 'local', '--commit', q.base)
     assert q.xq.events(q.repo) == before
-    assert q.cli('merge', '--id', 'local', '--commit', q.base, '--force') == 0
+    assert q.cli('merge', '--id', 'local', '--commit', q.base, '--force', '--reason', 'Fixture reconciliation') == 0
     assert q.xq.events(q.repo)[:len(before)] == before
     assert len(q.xq.events(q.repo)) == len(before) + 1
 
@@ -1564,7 +1564,7 @@ def test_council_01_delivery_invalidates_verification(q):
     with pytest.raises(SystemExit, match='pass'):
         q.cli('merge', '--id', 'local', '--commit', q.base)
     q.assign('early')
-    q.cli('verify', '--id', 'early', '--by', 'reader', '--verdict', 'pass', '--evidence', 'early', '--force')
+    q.cli('verify', '--id', 'early', '--by', 'reader', '--verdict', 'pass', '--evidence', 'early', '--force', '--reason', 'Fixture reconciliation')
     assert not q.xq.state(q.repo)['early'].get('verdict')
     finish(q, 'early')
     assert not q.xq.state(q.repo)['early'].get('verdict')
@@ -1586,7 +1586,7 @@ def test_council_02_reader_and_commit_binding(q, capsys):
     q.git('merge', '--no-ff', 'claude/test', '-m', 'integrate a')
     q.cli('merge', '--id', 'a', '--commit', 'HEAD')
     assert 'WARN' in capsys.readouterr().out
-    q.cli('verify', '--id', 'a', '--by', 'cloud', '--verdict', 'pass', '--evidence', 'override', '--force')
+    q.cli('verify', '--id', 'a', '--by', 'cloud', '--verdict', 'pass', '--evidence', 'override', '--force', '--reason', 'Fixture reconciliation')
     assert q.xq.events(q.repo)[-1]['force'] is True
 
 
@@ -1607,7 +1607,7 @@ def test_verify_and_merge_bind_cloud_delivery_head(q):
                             evidence='legacy verification', verified_head=q.base))
     with pytest.raises(SystemExit, match='collected cloud delivery head'):
         q.cli('merge', '--id', 'a', '--commit', q.base)
-    assert q.cli(*args, '--head', q.base, '--force') == 0
+    assert q.cli(*args, '--head', q.base, '--force', '--reason', 'Fixture reconciliation') == 0
     # A forced pass on another head replaces the collected delivery (kept as replaced_head).
     task = q.xq.state(q.repo)['a']
     assert task['head'] == q.base and task['replaced_head'] == head
@@ -1625,7 +1625,7 @@ def test_verify_requires_meaningful_reader_and_evidence(q):
             q.cli('verify', '--id', 'local', '--by', reader, '--verdict', 'pass', '--evidence', evidence)
     assert q.xq.events(q.repo) == before
     assert q.cli('verify', '--id', 'local', '--by', ' CoDeX ', '--verdict', 'pass',
-                 '--evidence', ' checks ', '--force') == 0
+                 '--evidence', ' checks ', '--force', '--reason', 'Fixture reconciliation') == 0
     assert q.xq.events(q.repo)[-1]['by'] == 'CoDeX'
     assert q.xq.events(q.repo)[-1]['evidence'] == 'checks'
 
@@ -1641,10 +1641,10 @@ def test_reverification_reconciles_existing_merge_explicitly(q):
 
     with pytest.raises(SystemExit, match='already merged'):
         q.cli(*args, '--head', head)
-    assert q.cli(*args, '--head', q.base, '--force') == 0
+    assert q.cli(*args, '--head', q.base, '--force', '--reason', 'Fixture reconciliation') == 0
     assert q.xq.state(q.repo)['local']['merged'] == q.base
 
-    assert q.cli(*args, '--head', head, '--force') == 0
+    assert q.cli(*args, '--head', head, '--force', '--reason', 'Fixture reconciliation') == 0
     task = q.xq.state(q.repo)['local']
     assert task['verified_head'] == head
     assert 'merged' not in task and 'commit' not in task
@@ -3167,7 +3167,7 @@ def test_verify_pass_refused_for_failed_task(q, executor):
                                          'or use --force for reconciliation'):
         verify(q)
     assert q.cli('verify', '--id', 'local', '--by', 'reader', '--verdict', 'pass', '--evidence', 'audit',
-                 '--force') == 0
+                 '--force', '--reason', 'Fixture reconciliation') == 0
 
 
 def test_ack_sensitive_refused_without_sensitive_review(q):
@@ -3367,7 +3367,7 @@ def test_codex_unrelated_clean_head_reconciles_with_force(q):
     q.git('-C', str(worktree), 'commit', '-q', '--allow-empty', '-m', 'unrelated history')
     finish(q)
     assert q.cli('verify', '--id', 'local', '--by', 'reader', '--verdict', 'pass', '--evidence', 'x',
-                 '--force') == 0
+                 '--force', '--reason', 'Fixture reconciliation') == 0
 
 
 def test_queued_codex_finish_done_refused(q):
@@ -3853,7 +3853,7 @@ def test_codex_verify_flags_delivered_symlink(q):
     finish(q)
     with pytest.raises(SystemExit, match=r'delivery touches 1 sensitive path\(s\): notes.txt'):
         q.cli(*pass_args())
-    assert q.cli(*pass_args('--force')) == 0
+    assert q.cli(*pass_args('--force', '--reason', 'Fixture reconciliation')) == 0
     assert q.xq.events(q.repo)[-1]['sensitive'] == ['notes.txt']
 
 
@@ -4456,7 +4456,7 @@ def test_forced_codex_pass_pins_head_so_merge_succeeds(q):
     (worktree / 'src.py').write_text('x')
     finish(q)
     head = commit_in(q, worktree)
-    assert q.cli(*pass_args('--head', head, '--force')) == 0
+    assert q.cli(*pass_args('--head', head, '--force', '--reason', 'Fixture reconciliation')) == 0
     assert q.xq.state(q.repo)['local']['head'] == head
     q.git('merge', '--no-ff', '-q', head, '-m', 'integrate')
     assert q.cli('merge', '--id', 'local', '--commit', 'HEAD') == 0
@@ -4555,7 +4555,7 @@ def test_merge_refuses_unverified_post_verify_commit_on_delivered_side(q, capsys
     assert '--force,' not in message
     assert q.xq.events(q.repo) == before
     capsys.readouterr()
-    assert q.cli('merge', '--id', 'local', '--commit', 'HEAD', '--force') == 0
+    assert q.cli('merge', '--id', 'local', '--commit', 'HEAD', '--force', '--reason', 'Fixture reconciliation') == 0
     err = capsys.readouterr().err
     assert 'WARN merge' in err and late[:12] in err and '.github/workflows/x.yml' in err
 
@@ -4572,7 +4572,7 @@ def test_merge_remediation_verify_needs_ack_but_no_force(q, capsys):
     with pytest.raises(SystemExit, match=r'sensitive path\(s\): \.github/workflows/x\.yml'):
         q.cli(*pass_args('--head', late))
     with pytest.raises(SystemExit, match=r'sensitive path\(s\): \.github/workflows/x\.yml'):
-        q.cli(*pass_args('--head', late, '--force'))
+        q.cli(*pass_args('--head', late, '--force', '--reason', 'Fixture reconciliation'))
     capsys.readouterr()
     assert q.cli(*pass_args('--head', late, '--ack-sensitive')) == 0
     assert 'NOTE pass replaces recorded delivery ' + head[:12] in capsys.readouterr().out
@@ -4639,7 +4639,7 @@ def test_fast_forward_merge_warns_only_for_real_commits_after_verified_head(q, c
     assert q.cli('merge', '--id', 'local', '--commit', 'HEAD') == 0
     assert 'after verified head' not in capsys.readouterr().out
     q.git('commit', '--allow-empty', '-q', '-m', 'lead follow-up')
-    assert q.cli('merge', '--id', 'local', '--commit', 'HEAD', '--force') == 0
+    assert q.cli('merge', '--id', 'local', '--commit', 'HEAD', '--force', '--reason', 'Fixture reconciliation') == 0
     assert 'WARN 1 commit(s) after verified head ' + head[:12] in capsys.readouterr().out
 
 
@@ -4820,7 +4820,7 @@ def test_forced_codex_pass_on_lead_commit_replaces_delivery_and_merges(q, capsys
     q.git('checkout', '-q', 'main')
     with pytest.raises(SystemExit, match='verification head must match the recorded Codex delivery head or descend'):
         q.cli(*pass_args('--head', unrelated))
-    assert q.cli(*pass_args('--head', second, '--force')) == 0
+    assert q.cli(*pass_args('--head', second, '--force', '--reason', 'Fixture reconciliation')) == 0
     event = q.xq.events(q.repo)[-1]
     assert event['head'] == second and event['replaced_head'] == first and event['verified_head'] == second
     q.git('merge', '--no-ff', '-q', second, '-m', 'integrate')
@@ -4842,7 +4842,7 @@ def test_forced_cloud_pass_on_lead_commit_replaces_delivery_and_merges(q, capsys
     second = q.git('rev-parse', 'HEAD')
     q.git('checkout', '-q', 'main')
     args = ('verify', '--id', 'a', '--by', 'reader', '--verdict', 'pass', '--evidence', 'checked', '--head', second)
-    assert q.cli(*args, '--force', '--ack-sensitive') == 0
+    assert q.cli(*args, '--force', '--reason', 'Fixture reconciliation', '--ack-sensitive') == 0
     event = q.xq.events(q.repo)[-1]
     assert event['head'] == second and event['replaced_head'] == first
     q.git('merge', '--no-ff', '-q', second, '-m', 'integrate')

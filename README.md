@@ -232,6 +232,19 @@ All commands are `python3 "$xq" <command>`. Use `--help` on any of them for ever
 Exit codes: 0 means success; 1 means refused, failed or a PROBLEM; 2 means a usage error, or the hook found work
 that needs attention; 3 means `poll --wait` timed out.
 
+## Force and reconciliation
+
+`verify --force` and `merge --force` require `--reason "<text>"`: 1–300 printable
+characters on one line, with non-whitespace content. For example, after reviewing a
+rebased delivery: `verify --id task --by lead --verdict pass --head <sha>
+--evidence "checks passed" --force --reason "Delivery rebased onto main; reviewed new head"`.
+The explanation is recorded as `force_reason`, separately from review evidence, and
+shown by `status --id <id>` and `events` (including JSON output).
+
+Historical ledger entries remain valid. The Stop hook warns about forced verify or
+merge events missing `force_reason`, including closed tasks; this warning never blocks
+stopping. Other commands' force behavior is unchanged.
+
 ## Configuration
 
 Policy lives in an optional `.agents/config.json`. Every key has a default, so you can start without one.

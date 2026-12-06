@@ -118,7 +118,7 @@ def status_observation(task):
 
 STATUS_DETAIL_SHAS = ('base', 'review_base', 'head', 'verified_head', 'replaced_head')
 STATUS_DETAIL_KEYS = ('worktree', 'base', 'review_base', 'job', 'head', 'verified_head', 'replaced_head', 'brief',
-                      'model', 'effort')
+                      'model', 'effort', 'force_reason')
 JOB_RE = re.compile(r'^[A-Za-z0-9._:-]{1,200}$')
 
 

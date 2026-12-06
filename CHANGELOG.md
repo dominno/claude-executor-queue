@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- Forced `verify` and `merge` require a single-line `--reason` (1–300 characters), stored as
+  `force_reason` and displayed by task status and events. The Stop hook warns without blocking
+  about legacy forced verify/merge events missing a reason; old ledger entries remain valid.
 - A project-neutral [Codex Cloud environment setup guide](.claude/skills/executor-queue/references/codex-cloud-setup.md)
   covers dependency pinning, network and secrets policy, publishing, web diagnostics, xq configuration and troubleshooting.
 

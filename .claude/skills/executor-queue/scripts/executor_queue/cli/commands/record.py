@@ -103,17 +103,27 @@ def close_superseded(root, a, task):
         fail('superseded does not accept --head, --ack-sensitive or --accept-scope')
     reason = 'superseded-by:' + target
     adapter_for(task.get('executor')).close_guard(root, a, reason)
-    append(root, dict(event='close', id=a.id, reason=reason, force=a.force))
+    append(root, dict(event='close', id=a.id, reason=reason, force=a.force, **force_reason_fields(a)))
     return 0
+
+
+def force_reason_fields(a):
+    """Validate the explicit reconciliation explanation before any event is recorded."""
+    reason = getattr(a, 'reason', None)
+    if a.force or reason is not None:
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 300 or not reason.isprintable():
+            fail('--force requires --reason "<text>" (1–300 characters, single line)')
+    return {'force_reason': reason} if a.force else {}
 
 
 @ledger_mutation(git_free_read_only=True)
 def cmd_verify(a, root):
+    reason_fields = force_reason_fields(a)
     t = require_task(root, a, ('done', 'failed', 'blocked'), 'verify')
     if a.verdict == 'superseded':
         return close_superseded(root, a, t)
     reader, evidence = check_verify_request(a, t)
-    event = dict(event='verify', id=a.id, by=reader, verdict=a.verdict, evidence=evidence[:8000], force=a.force)
+    event = dict(event='verify', id=a.id, by=reader, verdict=a.verdict, evidence=evidence[:8000], force=a.force, **reason_fields)
     if t.get('read_only'):
         # Output is checked by the named reader/checker; there is no Git delivery to inspect or pin.
         append(root, event)
@@ -169,6 +179,7 @@ def warn_merge_peers(root, task_id, review_base, sha):
 
 @ledger_mutation
 def cmd_merge(a, root):
+    reason_fields = force_reason_fields(a)
     t = require_task(root, a, ('done',), 'merge')
     if t.get('read_only'):
         fail('{} is read-only; nothing to merge'.format(a.id))
@@ -222,7 +233,7 @@ def cmd_merge(a, root):
                 len(after), short(head), '; '.join('{} {}'.format(short(c), s) for c, s in after[:5])))
     review_base = t.get('review_base') or t.get('base') or head
     warn_merge_peers(root, a.id, review_base, sha)
-    append(root, dict(event='merge', id=a.id, commit=sha, force=a.force))
+    append(root, dict(event='merge', id=a.id, commit=sha, force=a.force, **reason_fields))
     prune_merged_worktree(root, t)
     return 0
 

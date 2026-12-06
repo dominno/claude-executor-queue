@@ -132,7 +132,8 @@ def cmd_events(a):
         return 0
     for row in rows:
         print('{} {:<8} {}'.format(display_name(str(row.get('ts', '-')))[:40],
-                                   display_name(str(row.get('event', '-')))[:20], row['id']))
+                                   display_name(str(row.get('event', '-')))[:20], row['id']) + (' force_reason: ' + display_name(str(row['force_reason']))
+                                                 if row.get('force_reason') else ''))
     if not rows:
         print('no events')
     return 0
@@ -151,6 +152,10 @@ def cmd_hook(a):
         if task.get('merged') and task.get('worktree') and Path(task['worktree']).exists():
             print('WARN merged task {} worktree still exists: {}'.format(
                 display_name(task['id']), display_name(task['worktree'])), file=sys.stderr)
+    for event in ledger.events(root):
+        if event.get('event') in ('verify', 'merge') and event.get('force') and not event.get('force_reason'):
+            print('WARN forced {} for {} has no force_reason'.format(
+                event['event'], display_name(event['id'])), file=sys.stderr)
     problems = []
     unverified = [t['id'] for t in tasks if t.get('status') in ('done', 'failed', 'blocked') and not t.get('verdict')]
     if unverified:
