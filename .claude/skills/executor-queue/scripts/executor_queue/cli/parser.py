@@ -161,6 +161,7 @@ def add_record_commands(command, task_id, force):
     s = command('verify', 'record a reader verdict on finished work (read-only runs need no head)', cmd_verify)
     s.add_argument('--id', required=True, help=task_id)
     s.add_argument('--force', action='store_true', help=force)
+    s.add_argument('--reason', help='required with --force: 1–300 characters, single line')
     s.add_argument('--by', required=True, help='reader who checked the work; superseded: merged replacement task id')
     s.add_argument('--verdict', required=True, choices=('pass', 'fixes', 'reject', 'superseded'),
                    help='pass needs a done task; superseded closes fixes/reject work replaced by a merged task')
@@ -175,6 +176,7 @@ def add_record_commands(command, task_id, force):
     s = command('merge', 'record an integration already performed in Git', cmd_merge)
     s.add_argument('--id', required=True, help=task_id)
     s.add_argument('--force', action='store_true', help=force)
+    s.add_argument('--reason', help='required with --force: 1–300 characters, single line')
     s.add_argument('--commit', required=True, help='resulting merge commit on the default branch')
     s.add_argument('--main', help='default branch when origin/HEAD is unset and config has no "main"')
     s = command('ack', 'acknowledge long-running work so the hook stops flagging it', cmd_ack)

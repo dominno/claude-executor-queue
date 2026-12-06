@@ -145,7 +145,7 @@ def test_verify_enforce_refuses_until_accept_scope_reason(s, capsys):
     with pytest.raises(SystemExit, match=r'outside the brief\'s declared Files: other.txt; .*--accept-scope'):
         s.verify()
     with pytest.raises(SystemExit, match='accept-scope'):
-        s.verify('--force')
+        s.verify('--force', '--reason', 'Fixture reconciliation')
     assert s.verify('--accept-scope', 'fixture needs other.txt') == 0
     event = s.last()
     assert event['scope_accepted'] == 'fixture needs other.txt' and event['out_of_scope'] == ['other.txt']

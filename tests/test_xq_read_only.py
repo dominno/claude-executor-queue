@@ -104,7 +104,7 @@ def test_read_only_verification_never_queries_git(r, monkeypatch, verdict, extra
     assert not any(key in event for key in ('head', 'verified_head', 'sensitive', 'out_of_scope'))
 
 
-@pytest.mark.parametrize('force', [(), ('--force',)])
+@pytest.mark.parametrize('force', [(), ('--force', '--reason', 'Fixture reconciliation')])
 @pytest.mark.parametrize('by,evidence,pattern', [
     (' ', 'checked', 'must be nonempty'), ('validator', '\t', 'must be nonempty'),
     ('CoDeX', 'checked', 'different reader'), ('agy', 'checked', 'different reader'),
@@ -118,7 +118,7 @@ def test_read_only_verification_requires_independent_evidence(r, force, by, evid
     assert not r.xq.state(r.repo)['read'].get('verdict')
 
 
-@pytest.mark.parametrize('force', [(), ('--force',)])
+@pytest.mark.parametrize('force', [(), ('--force', '--reason', 'Fixture reconciliation')])
 def test_read_only_merge_refused_even_when_forced(r, force):
     r.assign()
     r.finish()
