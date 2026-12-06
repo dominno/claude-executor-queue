@@ -60,3 +60,17 @@ def test_unforced_review_keeps_optional_field_absent(q):
     q.cli('finish', '--id', 'local', '--status', 'done', '--summary', 'ready')
     q.cli('verify', '--id', 'local', '--by', 'reader', '--verdict', 'reject', '--evidence', 'reviewed')
     assert 'force_reason' not in q.xq.events(q.repo)[-1]
+
+
+
+def test_many_legacy_forced_events_collapse_into_one_hook_line(q, capsys):
+    q.assign()
+    q.xq.append(q.repo, dict(event='finish', id='local', status='done'))
+    for _ in range(5):
+        q.xq.append(q.repo, dict(event='verify', id='local', verdict='reject', force=True))
+    q.xq.append(q.repo, dict(event='close', id='local', reason='dropped'))
+    capsys.readouterr()
+    assert q.cli('hook') == 0
+    warnings = capsys.readouterr().err
+    assert 'WARN 5 forced verify/merge events have no force_reason' in warnings
+    assert 'WARN forced verify for local has no force_reason' not in warnings

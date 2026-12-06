@@ -152,10 +152,17 @@ def cmd_hook(a):
         if task.get('merged') and task.get('worktree') and Path(task['worktree']).exists():
             print('WARN merged task {} worktree still exists: {}'.format(
                 display_name(task['id']), display_name(task['worktree'])), file=sys.stderr)
-    for event in ledger.events(root):
-        if event.get('event') in ('verify', 'merge') and event.get('force') and not event.get('force_reason'):
+    unexplained = [e for e in ledger.events(root)
+                   if e.get('event') in ('verify', 'merge') and e.get('force') and not e.get('force_reason')]
+    if len(unexplained) <= 3:
+        for event in unexplained:
             print('WARN forced {} for {} has no force_reason'.format(
                 event['event'], display_name(event['id'])), file=sys.stderr)
+    else:
+        # Legacy events predate the required --reason; one line keeps the hook readable (the CLI now refuses new ones).
+        sample = ', '.join(display_name(e['id']) for e in unexplained[-3:])
+        print('WARN {} forced verify/merge events have no force_reason (legacy, recorded before --reason was required; '
+              'latest: {}); list them with xq events'.format(len(unexplained), sample), file=sys.stderr)
     problems = []
     unverified = [t['id'] for t in tasks if t.get('status') in ('done', 'failed', 'blocked') and not t.get('verdict')]
     if unverified:
