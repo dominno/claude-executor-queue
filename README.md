@@ -2,14 +2,15 @@
 
 **executor-queue keeps a written, checkable record of coding work you hand off from Claude Code to another AI agent.**
 The agent can be Codex, Codex Cloud, the agy reviewer (Google Antigravity through agy-bridge) or Claude Code on the
-web. You launch the agent yourself. The `xq` helper records what was assigned, what came back and who checked it
-independently, so delegated work is not lost and is not merged unreviewed. xq never starts agents, sends files,
-commits, pushes or merges, with one exception: `assign --executor codex-cloud --submit` submits the task it has just
-recorded with `codex cloud exec`, because the Codex Cloud task id exists only in that command's output.
+web. The `xq` helper records what was assigned, what came back and who checked it independently, so delegated work
+is not lost and is not merged unreviewed. xq never sends files, commits, pushes or merges. It starts an agent only
+when you ask it to: `xq.py launch` creates a Codex task's worktree, checks capacity, composes the prompt, starts Codex
+and records the task in one step, and `assign --executor codex-cloud --submit` submits the task it has just recorded
+with `codex cloud exec`. Every other agent you launch yourself.
 
 If your project's AGENTS.md or CLAUDE.md already defines its own task queue, the skill follows that queue instead.
 
-![You invoke the executor-queue skill in Claude Code or Codex. You start the executor yourself. xq records the work, never launches executors except an explicit codex-cloud --submit, and keeps an append-only ledger shared by Git worktrees, configured in .agents/config.json.](docs/images/architecture.svg)
+![You invoke the executor-queue skill in Claude Code or Codex. xq records the work, starts an executor only on an explicit xq.py launch (Codex) or codex-cloud --submit, and keeps an append-only ledger shared by Git worktrees, configured in .agents/config.json.](docs/images/architecture.svg)
 
 ## Words used here
 
@@ -136,14 +137,11 @@ branch=main                                               # your default branch
 cp "${xq%/scripts/xq.py}/assets/codex-task.md" .agents/briefs/parser-empty-input.md   # then edit paths and checks
 python3 "$xq" brief-lint --brief .agents/briefs/parser-empty-input.md
 
-# 2. Give Codex its own worktree, check capacity, launch, record
-wt="$root-wt/parser-empty-input"
-git worktree add -b xq/parser-empty-input "$wt" "$branch"
-python3 "$xq" preflight --executor codex --worktree "$wt"
-node "$CC" task --background --write --cwd "$wt" --effort medium \
-  --prompt-file "$root/.agents/briefs/parser-empty-input.md"    # prints a jobId
-python3 "$xq" assign --id parser-empty-input --executor codex \
-  --brief .agents/briefs/parser-empty-input.md --job <jobId> --worktree "$wt"
+# 2. One step: own worktree, capacity check, composed prompt, Codex start, ledger record
+python3 "$xq" launch --id parser-empty-input --brief .agents/briefs/parser-empty-input.md --dry-run   # the plan
+python3 "$xq" launch --id parser-empty-input --brief .agents/briefs/parser-empty-input.md --effort medium
+# prints: launched parser-empty-input: codex job <jobId> in <worktree>
+wt="$(python3 "$xq" status --id parser-empty-input --field worktree)"
 
 # 3. Wait for the actual result (repeat on exit 3)
 python3 "$xq" poll --id parser-empty-input --wait
@@ -154,13 +152,14 @@ python3 "$xq" verify --id parser-empty-input --by <your-name> --verdict pass \
   --head "$(git -C "$wt" rev-parse HEAD)" --evidence 'pytest tests/test_parser.py: 12 passed'
 
 # 5. With approval, merge and record it
-git merge --no-ff xq/parser-empty-input
+git merge --no-ff codex/parser-empty-input
 python3 "$xq" merge --id parser-empty-input --commit "$(git rev-parse HEAD)"
 ```
 
 `verify` prints `WARN SENSITIVE` (agent, hook, CI or manifest changes) and `WARN SCOPE` (paths outside the brief's
 `Files:`) lines. Inspect them before you pass, and add `--ack-sensitive` when it asks for it. The full recipe,
-including retries, fix loops and cleanup, is in [Codex tasks](.claude/skills/executor-queue/references/codex.md#tasks).
+including retries, fix loops, cleanup and the manual launch (`worktree`, `preflight`, `compose`, `node "$CC" task`,
+`assign`) for custom launchers, is in [Codex tasks](.claude/skills/executor-queue/references/codex.md#tasks).
 
 ## Quickstart: one agy review
 
@@ -316,6 +315,7 @@ Automatic cleanup is off unless explicitly enabled, and protects the `--worktree
 
 ## Documentation
 
+- [New project setup: Codex + agy with Claude Code, step by step](.claude/skills/executor-queue/references/new-project.md)
 - [Installation and direct CLI use](.claude/skills/executor-queue/references/installation.md)
 - [Codex recipes](.claude/skills/executor-queue/references/codex.md): setup, tasks, preflight, brief lint, declared scope, stale base, context preamble
 - [agy review recipes](.claude/skills/executor-queue/references/agy.md)

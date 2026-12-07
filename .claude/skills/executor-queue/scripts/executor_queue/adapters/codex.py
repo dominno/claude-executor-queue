@@ -16,6 +16,7 @@ from ..port import discovery, runner
 from ..port.adapter import ExecutorAdapter
 from ..port.discovery import plugin_project_root, shell_assignment
 from ..port.runner import worktree_git, WORKTREE_GIT_CONFIG
+from .codex_launch import codex_launch
 from .codex_poll import codex_model_check, poll_codex
 from .codex_worktree import (codex_delivery, codex_scope_paths, DEPENDENCY_DIRS, removed_worktree_head,
                              same_repository, untracked_leftovers, worktree_scan, worktree_sensitive)
@@ -204,6 +205,7 @@ class CodexAdapter(ExecutorAdapter):
     inherits_review_base = True
     observes_running_only = True
     polled = True
+    launches = True
     delivery_label = 'recorded Codex'
     queued_hint = 'after launch: assign --id {0} --executor codex --brief <b> --job <jobId> --worktree <wt>'
     heartbeat_fields = ('codex_phase', 'codex_updated')
@@ -222,6 +224,10 @@ class CodexAdapter(ExecutorAdapter):
             fail('Codex runs need a worktree: git worktree add <wt> -b xq/{0} <branch>; then xq.py assign --id {0} '
                  '--executor codex --brief {1} --job {2} --worktree <wt>'.format(
                      a.id, shlex.quote(a.brief), shlex.quote(a.job) if a.job else '<jobId>'))
+
+    @staticmethod
+    def launch(root, a, worktree, prompt, dry_run=False):
+        return codex_launch(root, a, worktree, prompt, dry_run)
 
     @staticmethod
     def launch_suffix(a):
@@ -246,7 +252,7 @@ class CodexAdapter(ExecutorAdapter):
         if not a.job:
             return {}
         fields = {'codex_project': str(plugin_project_root() or root)}
-        state_root = os.environ.get('CLAUDE_PLUGIN_DATA')
+        state_root = getattr(a, 'state_root', None) or os.environ.get('CLAUDE_PLUGIN_DATA')
         if state_root and os.path.isdir(state_root):
             fields['codex_state_root'] = str(Path(state_root).resolve())
         return fields

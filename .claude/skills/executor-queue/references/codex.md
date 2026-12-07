@@ -119,13 +119,35 @@ No executor receives permission for paid calls, network, push or merge merely by
    On retry use a fresh id or `-r2` branch/path; inspect existing worktrees first. Prepare real dependencies there
    (`pnpm install --frozen-lockfile`, `uv sync`, as appropriate and authorized), or share them the safe way described
    in [shared dependencies](#shared-dependencies); never symlink a dependency tree that another checkout writes to.
-3. Immediately before every Codex launch (including retries/resumes), run preflight and proceed only on exit 0.
+3. **One step (recommended):** `xq.py launch` runs step 2 and the rest of this step for you:
+   ```sh
+   python3 "$xq" launch --id <id> --brief .agents/briefs/<id>.md --effort medium [--model "<model>"] [--dry-run]
+   ```
+   It refuses before creating anything when assign would refuse the id (running, finished but unverified, enforced
+   brief lint), creates the worktree (or uses `--worktree <abs path>`), runs `preflight --worktree` (a refusal starts
+   nothing and keeps the new worktree: rerun with `--worktree`), composes `.agents/review/<id>.prompt.md` (`--context`,
+   `--out`), runs `node "$CC" task --background --json --write --cwd <wt> --effort <e> [--model <m>] --prompt-file
+   <abs prompt>` with stdin closed and records the assign with job, worktree, prompt (sha256), effort and model; a
+   `--queued` task is promoted. `--follows`, `--note` and `--force` are passed to the assign. `--dry-run` prints the
+   worktree, prompt path and exact command and creates, starts and records nothing.
+   No readable `jobId` in the companion's JSON means an uncertain launch: nothing is recorded and the message names
+   `node "$CC" status --cwd <wt> --json`; reconcile before launching that id again. If the assign fails after the
+   start, the message carries the exact `xq.py assign ... --job <jobId>` command for the running job.
+   When `CLAUDE_PLUGIN_DATA` is unset, launch passes the Codex plugin's Claude Code data directory
+   (`~/.claude/plugins/data/codex-openai-codex`, or under `CLAUDE_CONFIG_DIR`) when it exists, so `/codex:status`
+   and `poll` find the job, and records it as `codex_state_root`.
+   Under a Claude Code sandbox the launch writes outside the repository (the worktree directory, `~/.codex`, the plugin
+   data directory) and `doctor`/`preflight` may not see processes: add the exact command to
+   `sandbox.excludedCommands` (a compound command such as `cd ... && ...` does not match), or let the user run it.
+
+   **Manual launch (custom launchers):** immediately before every Codex launch (including retries/resumes), run
+   preflight and proceed only on exit 0.
    `preflight --worktree` refuses the primary checkout with the same message `assign` gives (`Codex must not run in
    the primary checkout ...`), so the order preflight, launch, assign never leaves a running job that assign refuses.
    Use the `CC` from doctor:
    ```sh
    python3 "$xq" preflight --executor codex --worktree "$wt" || exit $?
-   node "$CC" task --background --write --cwd "$wt" --effort medium [--model "<model>"] --prompt-file "$root/.agents/briefs/<id>.md"
+   node "$CC" task --background --json --write --cwd "$wt" --effort medium [--model "<model>"] --prompt-file "$root/.agents/briefs/<id>.md"   # {"jobId": ...}
    python3 "$xq" assign --id <id> --executor codex --brief .agents/briefs/<id>.md --job <jobId> --worktree "$wt" [--model "<model>"]
    ```
    Pass the same `--model` to the companion task and to `xq.py assign`. `--worktree` adds the
@@ -334,9 +356,9 @@ companion will use and warns when `CLAUDE_PLUGIN_DATA` is unset.
 
 ## Launch preflight
 
-xq never launches Codex or agy (only `assign --executor codex-cloud --submit` submits a Codex Cloud task; see
-[Codex Cloud tasks](codex-cloud.md)). The lead must run `xq.py preflight --executor codex|agy`
-immediately before each launch, and wait/reconcile when it exits nonzero. Run it before
+xq never launches agy. It starts Codex only through an explicit `xq.py launch`, which runs this preflight itself,
+and submits a Codex Cloud task only with `assign --executor codex-cloud --submit` (see [Codex Cloud tasks](codex-cloud.md)).
+For every other launch the lead must run `xq.py preflight --executor codex|agy` immediately before it, and wait/reconcile when it exits nonzero. Run it before
 agy `queue run` or `delegate` too. For agy, run preflight before recording a running
 assignment; otherwise that assignment itself uses a slot. Queued assignments use no slot.
 Codex records its running assignment immediately after launch.
@@ -491,7 +513,7 @@ only to executors whose delivery is a worktree commit.
 
 ## Context preamble
 
-xq never launches a Codex task, but it can build the prompt the lead launches. Configure project files to prepend:
+`xq.py launch` composes the prompt itself; `xq.py compose` builds it for a manual launch. Configure project files to prepend:
 
 ```json
 {"context_files": ["AGENTS.md", "docs/CONTEXT.md"]}

@@ -25,13 +25,13 @@ from ...port.adapter import adapter_for, ADAPTERS
 from .maintenance import disk_pressure, run_prune
 
 
-def preflight_worktree(root, a):
+def preflight_worktree(root, executor, value):
     """preflight --worktree: the stale-base admission for a worktree about to be launched; a reason when refused."""
-    path = Path(a.worktree)
+    path = Path(value)
     if not path.is_absolute() or not path.is_dir():
-        fail('--worktree "{}" must be an existing absolute directory'.format(display_name(a.worktree)[:200]))
+        fail('--worktree "{}" must be an existing absolute directory'.format(display_name(value)[:200]))
     worktree = str(path.resolve())
-    adapter = ADAPTERS[a.executor]
+    adapter = ADAPTERS[executor]
     if not adapter.worktree_delivery:
         fail('--worktree applies only to an executor whose delivery is a worktree commit')
     refusals, warnings = adapter.preflight_worktree(root, worktree)
@@ -48,26 +48,31 @@ def preflight_worktree(root, a):
     return []
 
 
-def cmd_preflight(a):
-    root = ledger.repo_root()
+def preflight_check(root, executor, worktree=None, prune=True):
+    """Print the preflight lines and return the refusal reasons (empty: OK). prune=False never runs the
+    pressure prune (launch --dry-run changes nothing)."""
     data = config(root)
-    if data.get('prune', {}).get('auto_on_pressure', False):
+    if prune and data.get('prune', {}).get('auto_on_pressure', False):
         try:
             if disk_pressure(root, data):
                 print('preflight disk pressure: running prune once')
-                run_prune(root, data, execute=True, pressure=True, protected=(a.worktree,) if a.worktree else ())
+                run_prune(root, data, execute=True, pressure=True, protected=(worktree,) if worktree else ())
         except (OSError, SystemExit) as exc:
             print('WARN pressure prune unavailable: ' + str(exc))
     reasons, details = preflight_status(root, list(ledger.state(root).values()), data)
     for detail in details:
         print(detail)
-    refused = reasons[a.executor] + (preflight_worktree(root, a) if a.worktree else [])
-    note = ADAPTERS[a.executor].runner_note(root)
+    refused = reasons[executor] + (preflight_worktree(root, executor, worktree) if worktree else [])
+    note = ADAPTERS[executor].runner_note(root)
     if note:
         print(note)
-    print('{} preflight {}{}'.format(a.executor, 'refused' if refused else 'OK',
+    print('{} preflight {}{}'.format(executor, 'refused' if refused else 'OK',
                                     ': ' + '; '.join(refused) if refused else ''))
-    return 1 if refused else 0
+    return refused
+
+
+def cmd_preflight(a):
+    return 1 if preflight_check(ledger.repo_root(), a.executor, a.worktree) else 0
 
 
 @ledger_mutation
@@ -284,7 +289,8 @@ def record_assign(a, root):
             raise SystemExit(str(exc) + launched) from None
     brief = assign_brief(a, root)
     prompt = brief_argument(root, a.prompt, 'prompt') if getattr(a, 'prompt', None) else None
-    assign_lint(root, brief, a.force)
+    if not getattr(a, 'linted', False):  # launch lints before it starts the executor
+        assign_lint(root, brief, a.force)
     review_base = inherited_review_base(a, root, known, previous, worktree, base)
     event = assign_event(a, brief, worktree, base, primary, review_base)
     event.update(adapter.assign_event_fields(root, a))
@@ -321,11 +327,23 @@ def cmd_brief_lint(a):
 def cmd_compose(a):
     root = ledger.repo_root()
     brief = brief_argument(root, a.brief)
+    out = Path(a.out) if a.out else root / '.agents/review' / (brief.stem + '.prompt.md')
+    print(write_composed_prompt(root, brief, out, a.context))
+    return 0
+
+
+def composed_prompt_path(root, out):
+    """The absolute output path of a composed prompt (relative to the primary checkout)."""
+    out = Path(out)
+    return out if out.is_absolute() else root / out
+
+
+def write_composed_prompt(root, brief, out, contexts=None):
+    """Write context_files, the per-task contexts, then the brief to out; returns the absolute path."""
     name = brief_relative(root, brief) or str(brief)
     text = compose_prompt(root, read_brief_text(brief), name, config(root).get('context_files', []),
-                          a.context or ())
-    out = Path(a.out) if a.out else root / '.agents/review' / (brief.stem + '.prompt.md')
-    out = out if out.is_absolute() else root / out
+                          contexts or ())
+    out = composed_prompt_path(root, out)
     refusal = compose_out_refusal(root, out)
     if refusal:
         fail(refusal)
@@ -336,8 +354,7 @@ def cmd_compose(a):
             stream.write(text)
     except OSError as exc:
         fail('cannot write composed prompt {}: {}'.format(out, exc))
-    print(out)
-    return 0
+    return out
 
 
 def doctor_needs(a):

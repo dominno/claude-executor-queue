@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Added
+- `xq.py launch --id <id> --brief <brief> [--effort medium] [--model <m>] [--worktree <abs>] [--dry-run]` starts a
+  Codex task in one step: the same refusals as `assign` before anything is created, the task worktree (or
+  `--worktree`), `preflight --worktree` (a refusal starts nothing and keeps the new worktree), the composed prompt
+  `.agents/review/<id>.prompt.md`, `node <companion> task --background --json --write` and the assign record with
+  job, worktree, prompt sha256, effort and model (a queued task is promoted). The job id is read from the companion's
+  JSON; a launch without one is reported as uncertain and records nothing. A failed assign after the start prints the
+  exact assign command for the running job. With `CLAUDE_PLUGIN_DATA` unset, the Codex plugin's Claude Code data
+  directory is used when it exists, so `/codex:status` and `poll` see the job. Adapters opt in with the new
+  `launches` capability and `launch()` operation; xq still starts an executor only on an explicit command. Projects
+  no longer need their own launcher script. Docs: SKILL.md, the Codex guide (one-step and manual launch, sandbox
+  notes), README quickstart and the new-project guide.
 - Hand-pasted Codex Cloud batches: `assign --executor codex-cloud --pasted --branch codex/cloud-batch-NN` moves a
   queued codex-cloud task to `running` (records `pasted_at` and the branch, submits nothing, skips the submit slot;
   an unrecorded id or another executor's task is refused, again under the ledger lock), so the Stop

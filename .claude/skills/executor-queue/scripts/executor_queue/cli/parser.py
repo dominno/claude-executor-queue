@@ -9,6 +9,7 @@ from ..port.adapter import ADAPTERS
 from .commands.executors import (cmd_agy_sync, cmd_cloud_collect, cmd_cloud_envelope, cmd_codex_cloud_apply,
                                  cmd_codex_cloud_collect, cmd_codex_cloud_smoke, cmd_poll)
 from .commands.gate import cmd_gate_commit
+from .commands.launch import cmd_launch
 from .commands.read import cmd_events, cmd_hook, cmd_pause, cmd_status
 from .commands.record import cmd_ack, cmd_close, cmd_finish, cmd_merge, cmd_verify
 from .commands.maintenance import cmd_prune
@@ -77,9 +78,10 @@ def wait_interval(value):
 # The top-level --help description.
 DESCRIPTION = """Offline executor ledger (stdlib, Python 3.8+).
 
-Use the project's own ledger/queue when it already has one. xq records work, never
-starts executors, sends files, commits, pushes, merges, or invents tasks. The one
-exception: assign --executor codex-cloud --submit submits the recorded task (codex cloud exec).
+Use the project's own ledger/queue when it already has one. xq records work and never
+sends files, commits, pushes, merges or invents tasks. It starts an executor only when
+you ask it to: launch (Codex: worktree, preflight, compose, start, assign in one step)
+and assign --executor codex-cloud --submit (codex cloud exec).
 poll and doctor query installed tools; cloud commands fetch refs from the configured origin.
 """
 
@@ -105,6 +107,7 @@ def add_setup_commands(command, task_id):
     s.add_argument('--executor', choices=tuple(LOCAL_EXECUTOR_LIMITS), required=True, help='executor about to be launched')
     s.add_argument('--worktree', help='absolute worktree about to be launched (Codex): also check its base is not '
                                       'behind the default branch (config stale_base)')
+    add_launch_command(command, task_id)
     s = command('init', 'create .agents/ and exclude private ledger state', cmd_init)
     s.add_argument('--local', action='store_true', help='also exclude briefs/status (disables cloud handoff)')
     s = command('import', 'import an external append-only JSONL ledger as read-only history', cmd_import)
@@ -149,6 +152,32 @@ def add_setup_commands(command, task_id):
     s.add_argument('--context', action='append', metavar='FILE',
                    help='repo-relative file for this task only, added after the configured context_files '
                         '(repeatable; same rules: no absolute path, "..", symlink or missing file)')
+
+
+CODEX_EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh')
+
+
+def add_launch_command(command, task_id):
+    """launch: worktree, preflight, compose, start and assign in one step."""
+    s = command('launch', 'create the worktree, preflight, compose, start the task and record it (Codex)', cmd_launch)
+    s.add_argument('--id', required=True, help=task_id)
+    s.add_argument('--brief', required=True, help='brief path, relative to the primary checkout or absolute')
+    s.add_argument('--executor', default='codex', choices=tuple(n for n, ad in ADAPTERS.items() if ad.launches),
+                   help='executor to start (default: codex)')
+    s.add_argument('--effort', default='medium', choices=CODEX_EFFORTS, help='reasoning effort (default: medium)')
+    s.add_argument('--model', help='model passed to the executor (default: the executor\'s own default)')
+    s.add_argument('--worktree', help='existing absolute worktree to use instead of creating config worktree.dir/<id>')
+    s.add_argument('--base', help='starting ref of a new worktree (default: config main, otherwise main)')
+    s.add_argument('--full', action='store_true', help='new worktree: full checkout even with worktree.sparse_base')
+    s.add_argument('--context', action='append', metavar='FILE', help='repo-relative file for this task only, '
+                   'composed after the configured context_files (repeatable)')
+    s.add_argument('--out', help='composed prompt path (default .agents/review/<id>.prompt.md)')
+    s.add_argument('--follows', help='earlier attempt (same executor and worktree) this one fixes')
+    s.add_argument('--note', help='free-text note')
+    s.add_argument('--force', action='store_true', help='as assign --force: new attempt over unverified finished work, '
+                   'bypass an enforced brief_lint or stale_base refusal (recorded in the ledger)')
+    s.add_argument('--dry-run', action='store_true', help='run the checks and print the worktree, prompt path and exact '
+                   'command; create, start and record nothing')
 
 
 def add_record_commands(command, task_id, force):

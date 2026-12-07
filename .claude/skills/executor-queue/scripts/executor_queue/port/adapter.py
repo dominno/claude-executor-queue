@@ -26,6 +26,7 @@ class ExecutorAdapter:
       submits                     `assign --submit` itself submits the task (prepare_assign before the ledger
                                   lock, submit after the assign is recorded); every other executor is launched by
                                   the lead
+      launches                    `launch` starts the task itself (launch(), then the usual assign record)
       pastes                      `assign --pasted --branch <b>` records a run the user started by hand (moves a
                                   queued task to running; nothing is submitted)
       pasted_branch_prefix        `cloud-collect --branch` on a branch with this prefix collects pasted runs
@@ -50,6 +51,9 @@ class ExecutorAdapter:
                                                         (remote fetch, composed prompt); kept on a.prepared
       submit(root, a, dry_run)                          (submits) submit the recorded task and record its receipt;
                                                         dry_run prints the exact command and records nothing
+      launch(root, a, worktree, prompt, dry_run)        (launches) start the task in the worktree with the composed
+                                                        prompt; returns the job id; dry_run prints the command and
+                                                        starts nothing (returns None)
       prepare_paste(root, a)                            (pastes) checks before the ledger lock; the extra assign
                                                         fields (sets a.brief from the queued task when omitted)
       collect_pasted(root, a)                           (pasted_branch_prefix) cloud-collect --branch for a pasted
@@ -95,6 +99,7 @@ class ExecutorAdapter:
     idle_alert_needs_keep_busy = False
     polled = False
     submits = False
+    launches = False
     verify_needs_head = False
     pastes = False
     pasted_branch_prefix = None
@@ -141,6 +146,10 @@ class ExecutorAdapter:
     @staticmethod
     def submit(root, a, dry_run=False):
         return 0
+
+    @staticmethod
+    def launch(root, a, worktree, prompt, dry_run=False):
+        return None
 
     @staticmethod
     def prepare_paste(root, a):
