@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## v3.13 — 3.13.0 — 2026-12-07
+
+Upgrade: reinstall the skill. A Claude Code sandbox that must start executors can exclude one command,
+`python3 <absolute path>/scripts/xq.py launch *` (see references/new-project.md); remove any project-local copy of
+the skill so it does not shadow the global one.
+
+### Changed
+- Delivery notes moved from the repository root to `docs/notes/`; SKILL.md points to references/codex.md for the
+  manual launch commands; shared `worktree_argument` and `check_verified_before_reassign` checks for assign,
+  preflight and launch.
 
 ### Added
 - `xq.py launch --id <id> --brief <brief> [--effort medium] [--model <m>] [--worktree <abs>] [--dry-run]` starts a

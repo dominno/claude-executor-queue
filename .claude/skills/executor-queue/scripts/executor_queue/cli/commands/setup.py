@@ -25,12 +25,24 @@ from ...port.adapter import adapter_for, ADAPTERS
 from .maintenance import disk_pressure, run_prune
 
 
-def preflight_worktree(root, executor, value):
-    """preflight --worktree: the stale-base admission for a worktree about to be launched; a reason when refused."""
+def worktree_argument(value):
+    """A --worktree value as its resolved Path; refuses anything but an existing absolute directory."""
     path = Path(value)
     if not path.is_absolute() or not path.is_dir():
         fail('--worktree "{}" must be an existing absolute directory'.format(display_name(value)[:200]))
-    worktree = str(path.resolve())
+    return path.resolve()
+
+
+def check_verified_before_reassign(a, previous, retry='use --force to start a new attempt'):
+    """Refuse a new attempt over finished work nobody verified (an explicitly closed attempt is exempt)."""
+    if (previous.get('status') in ('done', 'failed', 'blocked') and not previous.get('closed') and
+            not previous.get('verdict') and not a.force):
+        fail('{} is finished but unverified; verify it or {}'.format(a.id, retry))
+
+
+def preflight_worktree(root, executor, value):
+    """preflight --worktree: the stale-base admission for a worktree about to be launched; a reason when refused."""
+    worktree = str(worktree_argument(value))
     adapter = ADAPTERS[executor]
     if not adapter.worktree_delivery:
         fail('--worktree applies only to an executor whose delivery is a worktree commit')
@@ -265,10 +277,7 @@ def record_assign(a, root):
                                   row.get('executor') == a.executor and not row.get('read_only') for row in rows):
         fail('--read-only --job points at a write task; record the actual read-only run instead')
     ran_before_promote = adapter.check_assign_artifacts(root, a, previous)
-    # An explicitly retired (closed) attempt may be reassigned without a verdict.
-    if (previous.get('status') in ('done', 'failed', 'blocked') and not previous.get('closed') and
-            not previous.get('verdict') and not a.force):
-        fail(a.id + ' is finished but unverified; verify it or use --force to start a new attempt')
+    check_verified_before_reassign(a, previous)
     if not read_only:
         adapter.check_assign_launch(a)
     if a.job and not a.worktree and not read_only:

@@ -7,11 +7,11 @@ import shlex
 from ...core import ledger
 from ...core.config import config
 from ...core.state import valid_id
-from ...core.util import display_name, fail
+from ...core.util import fail
 from ...core.worktree import task_worktree_target
 from ...port.adapter import ADAPTERS
-from .setup import (assign_brief, assign_lint, check_assign_id, composed_prompt_path, preflight_check, record_assign,
-                    write_composed_prompt)
+from .setup import (assign_brief, assign_lint, check_assign_id, check_verified_before_reassign, composed_prompt_path,
+                    worktree_argument, preflight_check, record_assign, write_composed_prompt)
 from .worktree import create_worktree
 
 
@@ -27,10 +27,7 @@ def launch_checks(root, a):
     brief = assign_brief(a, root)
     rows = ledger.events(root)
     previous = check_assign_id(a, rows, ledger.state(root, rows=rows))
-    if (previous.get('status') in ('done', 'failed', 'blocked') and not previous.get('closed') and
-            not previous.get('verdict') and not a.force):
-        fail(a.id + ' is finished but unverified; verify it, launch a fresh id with --follows ' + a.id +
-             ', or use --force')
+    check_verified_before_reassign(a, previous, 'launch a fresh id with --follows {}, or use --force'.format(a.id))
     assign_lint(root, brief, a.force)
     return brief
 
@@ -59,10 +56,7 @@ def launch_paths_refusal(root, a):
 def launch_worktree(root, a):
     """(worktree path, created now): --worktree as given, else a new config worktree.dir/<id>."""
     if a.worktree:
-        path = Path(a.worktree)
-        if not path.is_absolute() or not path.is_dir():
-            fail('--worktree "{}" must be an existing absolute directory'.format(display_name(a.worktree)[:200]))
-        return path.resolve(), False
+        return worktree_argument(a.worktree), False
     if a.dry_run:
         path, branch = task_worktree_target(root, config(root).get('worktree', {}), a.id)
         path = path.resolve()
