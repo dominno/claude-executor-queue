@@ -115,7 +115,8 @@ def add_setup_commands(command, task_id):
     s = command('assign', 'record a launched (or --queued backlog) task', cmd_assign)
     s.add_argument('--id', required=True, help=task_id)
     s.add_argument('--executor', choices=EXECUTORS, required=True, help='executor running the task')
-    s.add_argument('--brief', required=True, help='brief path, relative to the primary checkout or absolute')
+    s.add_argument('--brief', help='brief path, relative to the primary checkout or absolute (required; --pasted '
+                                   'reuses the queued task\'s brief)')
     s.add_argument('--note', help='free-text note')
     s.add_argument('--follows', help='earlier attempt (same executor and worktree) this one fixes; the sensitive-path '
                                      'review then also covers its commits')
@@ -133,6 +134,9 @@ def add_setup_commands(command, task_id):
                    '(without it, the task is recorded as queued backlog)')
     s.add_argument('--dry-run', action='store_true', help='codex-cloud: print the exact codex cloud exec command and '
                    'the composed prompt path; record and submit nothing')
+    s.add_argument('--pasted', action='store_true', help='codex-cloud: the user pasted the prompt into Codex web by '
+                   'hand; moves the queued task to running (needs --branch; submits nothing)')
+    s.add_argument('--branch', help='with --pasted: the codex/ branch the pasted run pushes (codex/cloud-batch-NN)')
     s = command('brief-lint', 'check a brief: one Result:, final ## Acceptance with Files:/Checks:/Notes:, '
                 'configured restricted words and header fields', cmd_brief_lint)
     s.add_argument('--brief', required=True, help='brief path, relative to the primary checkout or absolute')
@@ -257,7 +261,8 @@ def add_executor_commands(command):
                                       '(default: config worktree.dir/<id>, branch worktree.branch_prefix + id)')
     s.set_defaults(force=False)
     s = command('cloud-collect', 'fetch and import published cloud reports', cmd_cloud_collect)
-    s.add_argument('--branch', help='claude/ session branch to fetch')
+    s.add_argument('--branch', help='claude/ session branch to fetch, or the codex/ branch of a pasted codex-cloud '
+                                    'run')
     s.add_argument('--discover', action='store_true', help="discover and collect origin's claude/* branches")
     s.add_argument('--batch', help='only collect this batch')
     s.add_argument('--main', help='default branch when origin/HEAD is unset and config has no "main"')

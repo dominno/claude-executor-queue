@@ -207,6 +207,10 @@ def cmd_assign(a):
     then submitted, so the receipts exist before the remote call."""
     adapter = ADAPTERS[a.executor]
     dry_run, submit = getattr(a, 'dry_run', False), getattr(a, 'submit', False)
+    if getattr(a, 'pasted', False) or getattr(a, 'branch', None):
+        return record_pasted(adapter, a, dry_run or submit)
+    if a.brief is None:
+        fail('assign requires --brief (only --pasted reuses the brief of the queued task)')
     if not adapter.submits:
         if dry_run or submit:
             fail('--dry-run and --submit apply only to an executor xq submits itself (codex-cloud)')
@@ -221,6 +225,23 @@ def cmd_assign(a):
     if dry_run:
         return adapter.submit(root, a, dry_run=True)
     return record_assign(a) or adapter.submit(root, a)
+
+
+def record_pasted(adapter, a, launching):
+    """assign --pasted --branch: the user started this run by hand (moves a queued task to running, submits
+    nothing)."""
+    if not adapter.pastes:
+        fail('--pasted and --branch apply only to an executor whose runs the user pastes by hand (codex-cloud)')
+    if not (getattr(a, 'pasted', False) and getattr(a, 'branch', None)):
+        fail('--pasted needs --branch <the branch the pasted run pushes>, and --branch needs --pasted')
+    if launching or a.queued:
+        fail('--pasted cannot be combined with --submit, --dry-run or --queued: the run was started by hand')
+    valid_id(a.id)
+    a.prepared = adapter.prepare_paste(ledger.repo_root(), a)
+    code = record_assign(a)
+    print('{}: recorded as pasted on {} (running); collect it with xq.py cloud-collect --branch {}'.format(
+        a.id, display_name(a.branch), a.branch))
+    return code
 
 
 @ledger_mutation

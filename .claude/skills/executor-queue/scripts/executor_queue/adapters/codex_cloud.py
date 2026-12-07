@@ -19,15 +19,17 @@ from ..core.brief import compose_out_refusal, compose_prompt, lint_brief_shape, 
 from ..core.config import brief_lint_settings, config
 from ..core.ledger import append, append_checked, executor_observation, snapshot
 from ..core.repo import brief_path, require_main, resolve_commit
+from ..core.state import valid_branch
 from ..core.util import display_name, fail, short, short_reason, SLOT_LIMITS
 from ..port import runner
 from ..port.adapter import ExecutorAdapter
 from .cloud import pushed_brief_base
 from .codex import check_beyond_base, CodexAdapter
+from .codex_cloud_batch import (age_seconds, CODEX_CLOUD, collect_pasted_branch, PASTED_BRANCH_PREFIX,
+                                pasted_reviewed_statuses, pasted_status_only, stall_seconds)
 from .codex_cloud_parse import parse_cloud_status, parse_cloud_task_id
 
 
-CODEX_CLOUD = 'codex-cloud'
 CLOUD_REVIEW_DIR = '.agents/review/codex-cloud'  # private: init excludes .agents/review/
 # One argv string: Linux refuses a single argument above 128 KiB (MAX_ARG_STRLEN).
 CODEX_CLOUD_QUERY_MAX = 100000
@@ -328,6 +330,95 @@ def poll_cloud_tasks(root, tasks, stamp, quiet=False, notes=None):
     return code
 
 
+# --- pasted runs: the user pastes the prompt into Codex web by hand (codex_cloud_batch collects them) ---------------
+
+PASTED_OPTIONS_REFUSAL = ('assign --pasted takes no --{}: it records a Codex Cloud run the user started by hand; '
+                          'nothing is submitted')
+
+
+def prepare_pasted_assign(root, a):
+    """assign --pasted --branch: the queued task (or a new id with --brief) the user handed to Codex Cloud by hand."""
+    for option in ('worktree', 'job', 'prompt', 'follows'):
+        if getattr(a, option, None):
+            fail(PASTED_OPTIONS_REFUSAL.format(option))
+    if getattr(a, 'read_only', False):
+        fail(PASTED_OPTIONS_REFUSAL.format('read-only'))
+    valid_branch(a.branch, root)
+    if not a.branch.startswith(PASTED_BRANCH_PREFIX) or a.branch == PASTED_BRANCH_PREFIX:
+        fail('--branch must name the {}... branch the pasted run pushes (e.g. {}cloud-batch-NN)'.format(
+            PASTED_BRANCH_PREFIX, PASTED_BRANCH_PREFIX))
+    previous = ledger.state(root).get(a.id)
+    if previous and not (previous.get('executor') == CODEX_CLOUD and previous.get('status') == 'queued'):
+        fail('{0} is {1} (executor {2}); --pasted records a queued codex-cloud task the user handed to Codex Cloud '
+             'by hand'.format(a.id, previous.get('status'), previous.get('executor') or '-'))
+    if previous and a.brief is None:
+        a.brief = previous.get('brief')
+        a.note = previous.get('note') if a.note is None else a.note
+    if a.brief is None:
+        fail('{} is not recorded; --pasted needs --brief for a new id (or record it with --queued first)'.format(a.id))
+    return dict(pasted=True, pasted_at=ledger.now(), branch=a.branch)
+
+
+def pasted_hint(task):
+    return '{}: pasted Codex Cloud run on {} (nothing to poll); collect it with xq.py cloud-collect --branch {}'.format(
+        task['id'], display_name(str(task.get('branch'))), shlex.quote(str(task.get('branch'))))
+
+
+def stall_message(branch, group, limit):
+    claimed = next((t for t in group if t.get('cloud_claim')), None)
+    names = ', '.join(t['id'] for t in group[:8])
+    if claimed:
+        when = 'claim {} (run {}) at {}, no Cloud-Done'.format(short(claimed['cloud_claim']),
+                                                              claimed.get('cloud_run_id') or '-',
+                                                              claimed.get('cloud_claim_at'))
+    else:
+        when = 'pasted at {}, no claim commit or Cloud-Done collected'.format(min(t['pasted_at'] for t in group))
+    return ('codex-cloud {} stalled: {} after {:g} h (tasks {}); check the run in Codex web, then xq.py cloud-collect '
+            '--branch {} or record finish --status failed yourself (reported once)'.format(
+                display_name(branch), when, limit / 3600, names, shlex.quote(branch)))
+
+
+def stall_started(group):
+    """When the stall clock started: the recorded claim commit time, else the earliest paste."""
+    claims = [t['cloud_claim_at'] for t in group if t.get('cloud_claim_at')]
+    return claims[0] if claims else min((t.get('pasted_at') or '' for t in group), default='')
+
+
+def report_stall_once(root, branch, group):
+    """True the first time this branch (and claim) is reported; a private stamp keeps later hooks quiet."""
+    key = branch + '\0' + (next((t['cloud_claim'] for t in group if t.get('cloud_claim')), None) or 'unclaimed')
+    name = 'stall-' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:16] + '.reported'
+    path = root / CLOUD_REVIEW_DIR / name
+    paths.safe_path(path)
+    if path.exists():
+        return False
+    try:
+        write_cloud_file(root, name, ledger.now() + '\n')
+    except (OSError, SystemExit) as exc:
+        print('WARN cannot write {}: {}'.format(CLOUD_REVIEW_DIR + '/' + name, exc), file=sys.stderr)
+    return True
+
+
+def pasted_stall_problems(root, tasks, settings):
+    """Hook: a pasted run with no Cloud-Done after codex_cloud.stall_after is reported once per branch and claim;
+    nothing is ever recorded as failed. Pasted tasks are exempt from the generic stale-running check."""
+    pasted = [t for t in tasks if t.get('executor') == CODEX_CLOUD and t.get('status') == 'running' and
+              t.get('pasted')]
+    if not pasted or CODEX_CLOUD in settings.get('paused', []):
+        return [], {t['id'] for t in pasted}
+    limit = stall_seconds(settings)
+    groups = {}
+    for task in pasted:
+        groups.setdefault(str(task.get('branch')), []).append(task)
+    problems = []
+    for branch, group in sorted(groups.items()):
+        age = age_seconds(stall_started(group))
+        acked = all(t.get('ack_until') and (age_seconds(t['ack_until']) or 0) < 0 for t in group)
+        if age is not None and age > limit and not acked and report_stall_once(root, branch, group):
+            problems.append(stall_message(branch, group, limit))
+    return problems, {t['id'] for t in pasted}
+
+
 def codex_cloud_doctor_checks(root, a, check, settings):
     """doctor --need codex-cloud: the Codex CLI, codex_cloud.env, origin, the cloud branch, and (online) the env."""
     codex = shutil.which('codex')
@@ -357,6 +448,8 @@ def codex_cloud_doctor_checks(root, a, check, settings):
 
 
 def cloud_verify_delivery(root, t, a, checkout, next_verify):
+    if t.get('pasted'):
+        return t.get('head'), False  # Collected from the pushed branch, as for cloud tasks.
     if not a.force and t.get('status') == 'done' and not a.head and not t.get('head'):
         fail('a codex-cloud pass needs --head: apply the collected diff (xq.py codex-cloud-apply --id {}), review '
              'and commit it in that worktree, then {}'.format(t['id'], next_verify))
@@ -364,7 +457,7 @@ def cloud_verify_delivery(root, t, a, checkout, next_verify):
 
 
 def cloud_check_verified_head(root, t, a, head, checkout, next_verify):
-    if a.force or t.get('status') != 'done':
+    if a.force or t.get('status') != 'done' or t.get('pasted'):
         return
     if not t.get('cloud_diff_sha256') or t.get('cloud_diff_problems'):
         fail('{0} has no clean collected diff; run xq.py codex-cloud-collect --id {0} and inspect it before a '
@@ -381,6 +474,8 @@ class CodexCloudAdapter(ExecutorAdapter):
     diff the lead collects, applies in a worktree at the recorded base, commits and verifies."""
     name = CODEX_CLOUD
     submits = True
+    pastes = True
+    pasted_branch_prefix = PASTED_BRANCH_PREFIX
     verify_needs_head = True
     observes_running_only = True
     delivery_label = 'recorded Codex Cloud'
@@ -391,9 +486,37 @@ class CodexCloudAdapter(ExecutorAdapter):
     verify_delivery = staticmethod(cloud_verify_delivery)
     check_verified_head = staticmethod(cloud_check_verified_head)
     doctor_checks = staticmethod(codex_cloud_doctor_checks)
+    prepare_paste = staticmethod(prepare_pasted_assign)
+    collect_pasted = staticmethod(collect_pasted_branch)
+    hook_problems = staticmethod(pasted_stall_problems)
     # The applied worktree is inspected like a Codex worktree (uncommitted, untracked, ignored and index-hidden).
     local_sensitive = staticmethod(CodexAdapter.local_sensitive)
-    scope_paths = staticmethod(CodexAdapter.scope_paths)
+
+    @staticmethod
+    def scope_paths(root, task, head):
+        # A pasted batch shares one branch: as for cloud tasks, no declared-Files check over sibling commits.
+        return None if task.get('pasted') else CodexAdapter.scope_paths(root, task, head)
+
+    @staticmethod
+    def reviewed_hits(root, task, tid, head, hits):
+        if not task.get('pasted'):
+            return hits
+        exempt = pasted_reviewed_statuses(root, task, tid, head)
+        return [path for path in hits if path not in exempt]
+
+    @staticmethod
+    def split_status_commits(root, extra):
+        ids = {tid for tid, task in ledger.state(root).items()
+               if task.get('executor') == CODEX_CLOUD and task.get('pasted')}
+        if not extra or not ids:
+            return extra, []
+        kept, status_commits = [], []
+        for parent, commits in extra:
+            reviewed = [c for c in commits if not pasted_status_only(root, c[0], ids)]
+            status_commits += [c for c in commits if c not in reviewed]
+            if reviewed:
+                kept.append((parent, reviewed))
+        return kept, status_commits
 
     @staticmethod
     def assign_event_fields(root, a):
@@ -402,12 +525,16 @@ class CodexCloudAdapter(ExecutorAdapter):
     @staticmethod
     def check_assign_artifacts(root, a, previous):
         refuse_resubmission(root, a.id)
-        if not a.queued:
+        if not a.queued and not getattr(a, 'pasted', False):  # A pasted run already happened: record it.
             check_cloud_slot(root, a)
         return False
 
     @staticmethod
     def poll(root, task, stamp, *, quiet=False, notes=None):
+        if task.get('pasted'):
+            if not quiet:
+                print(pasted_hint(task))
+            return 0
         if task.get('status') != 'running':
             if not quiet:
                 print('{}: {} (nothing to poll)'.format(task['id'], task.get('status')))
@@ -417,11 +544,17 @@ class CodexCloudAdapter(ExecutorAdapter):
     @staticmethod
     def poll_all(root, explicit):
         known, stamp = snapshot(root)
-        return poll_cloud_tasks(root, [t for t in known.values()
-                                       if t.get('executor') == CODEX_CLOUD and t.get('status') == 'running'], stamp)
+        running = [t for t in known.values() if t.get('executor') == CODEX_CLOUD and t.get('status') == 'running']
+        for task in running:
+            if task.get('pasted'):
+                print(pasted_hint(task))
+        return poll_cloud_tasks(root, [t for t in running if not t.get('pasted')], stamp)
 
     @staticmethod
     def check_wait(tid, task):
+        if task.get('pasted'):
+            fail('{} is a pasted run; nothing to wait for: xq.py cloud-collect --branch {}'.format(
+                tid, shlex.quote(str(task.get('branch')))))
         if task.get('status') == 'queued':
             fail('{0} is queued (not submitted); nothing to wait for. Submit: assign --id {0} --executor codex-cloud '
                  '--brief <b> --submit'.format(tid))
