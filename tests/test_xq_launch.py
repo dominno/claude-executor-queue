@@ -256,7 +256,7 @@ def test_agy_preflight_refusal_leaves_it_queued_and_a_rerun_does_not_add_twice(L
     assert L.xq.state(L.repo)['review']['status'] == 'queued'
     L.counts['agy'] = 0
     assert agy(L) == 0
-    assert 'job already pending' in capsys.readouterr().out
+    assert 'the same job is already pending' in capsys.readouterr().out
     adds = [c for c in bridge_calls(L) if c[:2] == ['queue', 'add'] and '--dry-run' not in c]
     assert len(adds) == 1
     wait_for(L.repo / '.agy-bridge/queue/launch-review.log')
@@ -298,3 +298,22 @@ def test_launch_writes_only_in_the_repository_and_beside_it(L):
     assert L.calls() == [] and L.xq.state(L.repo) == {}
     (L.repo / '.agents/config.json').write_text(json.dumps({'worktree': {'dir': '../repo-wt'}}), encoding='utf-8')
     assert L.launch() == 0 and L.xq.state(L.repo)['task']['worktree'] == str((L.tmp_path / 'repo-wt/task').resolve())
+
+
+def test_agy_reuses_an_identical_pending_job_and_explains_a_different_one(L, capsys):
+    queue = L.repo / '.agy-bridge/queue'
+    queue.mkdir(parents=True)
+    (queue / 'review.job').write_text(json.dumps({'name': 'review', 'task': 'Something else.', 'files': ['src/app.py']}))
+    with pytest.raises(SystemExit) as exc:
+        agy(L)
+    message = str(exc.value)
+    assert 'already has a different pending job' in message and 'queue cancel review' in message
+    assert 'review-r2' in message and bridge_calls(L) == [] and L.xq.state(L.repo) == {}
+    (queue / 'review.job').unlink()
+    # The manual recipe: a queued assign, then queue add by hand; launch then finds the same job pending.
+    assert L.cli('assign', '--id', 'review', '--executor', 'agy', '--brief', L.agy_brief, '--queued') == 0
+    (queue / 'review.job').write_text(L.job.read_text())
+    assert agy(L) == 0
+    assert 'the same job is already pending' in capsys.readouterr().out
+    assert not any(c[:2] == ['queue', 'add'] for c in bridge_calls(L))
+    wait_for(L.repo / '.agy-bridge/queue/launch-review.log')

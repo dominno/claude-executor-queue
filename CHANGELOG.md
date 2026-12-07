@@ -16,7 +16,9 @@
   agy: `queue add --dry-run` before anything is recorded (other pending jobs refuse unless `--no-run`), queued
   assign, `queue add`, preflight (a refusal leaves it queued; a rerun does not add twice), promotion and a detached
   `queue run` logged to `.agy-bridge/queue/launch-<id>.log`; with an active watcher it promotes before adding and
-  starts no run. launch writes only in the repository (`--out` a `*.prompt.md` there) and in a sibling worktree folder
+  starts no run. When this id's job is already pending with the same fields (a manual `queue add` for a queued task),
+  launch reuses it; a different pending job refuses before anything is recorded, naming `queue cancel` or a fresh
+  id. launch writes only in the repository (`--out` a `*.prompt.md` there) and in a sibling worktree folder
   named after it (`<parent>/<repo>*/<id>`), so a Claude Code sandbox exception for `xq.py launch *` stays narrow.
   Docs: SKILL.md, the Codex guide (one-step and manual launch, sandbox
   notes), README quickstart and the new-project guide.

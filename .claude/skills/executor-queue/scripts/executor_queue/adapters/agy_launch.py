@@ -18,16 +18,38 @@ def agy_bridge(root):
     return discovery.bridge_command(bridge)
 
 
+def read_job(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        fail('cannot read job file {}: {}'.format(path, exc))
+    if not isinstance(data, dict):
+        fail('job file {} must hold a JSON object'.format(path))
+    return data
+
+
+def pending_matches(root, a, path):
+    """True when this id's job is already pending with the same fields as --job-file (an earlier manual queue add or
+    a launch stopped by preflight); a different pending job refuses with the way out."""
+    pending = root / QUEUE / (a.id + '.job')
+    if not pending_job(root, a.id):
+        return False
+    wanted, queued = read_job(path), read_job(pending)
+    if all(queued.get(key) == value for key, value in wanted.items()):
+        return True
+    command = ' '.join(shlex.quote(part) for part in agy_bridge(root) + ['queue', 'cancel', a.id, '--repo', str(root),
+                                                                        '--reason', 'replaced'])
+    fail('{0} already has a different pending job ({1}/{0}.job); cancel it ({2}), or launch under a fresh id such as '
+         '{0}-r2'.format(a.id, QUEUE, command))
+
+
 def job_file(root, a):
     """The --job-file path; its "name" must equal the task id (agy-bridge files results under the name)."""
     if not a.job_file:
         fail('launch --executor agy needs --job-file <job.json> (name = the task id, task, files)')
     path = Path(a.job_file)
     path = path if path.is_absolute() else root / path
-    try:
-        name = json.loads(path.read_text(encoding='utf-8')).get('name')
-    except (OSError, ValueError, AttributeError) as exc:
-        fail('cannot read job file {}: {}'.format(path, exc))
+    name = read_job(path).get('name')
     if name != a.id:
         fail('job file {} has name {!r}; it must equal the task id {}'.format(
             path, display_name(str(name))[:120], a.id))
@@ -50,8 +72,8 @@ def agy_stage(root, a, dry_run):
         if not a.dry_run:  # a real launch refuses before anything is recorded or added
             fail(message + '; nothing was recorded or added')
         print('WARN ' + message)
-    if not dry_run and pending_job(root, a.id):
-        print('{}: job already pending in {}; not added again'.format(a.id, QUEUE))
+    if pending_matches(root, a, path):
+        print('{}: the same job is already pending in {}; not added again'.format(a.id, QUEUE))
         return
     command = agy_bridge(root) + ['queue', 'add', str(path), '--repo', str(root)] + (['--dry-run'] if dry_run else [])
     result = runner.run(command, cwd=str(root), timeout=120, stdin_null=True)
