@@ -90,7 +90,8 @@ def config(root):
              'keep_file/receipt_dir repo-relative paths, keep_if_command/salvage_command command string or argv list; '
              'worktree: dir nonempty path, branch_prefix string, sparse_base null or repo-relative directory list; '
              'codex_cloud: {{"env": "<environment id or name>", "attempts": 1-4, "branch": "<branch>", '
-             '"max_file_bytes": positive integer, "smoke": commands/required_env/forbidden_env_patterns/'
+             '"max_file_bytes": positive integer, "stall_after": duration such as 4h, "smoke": '
+             'commands/required_env/forbidden_env_patterns/'
              'reachable_urls/blocked_urls lists of strings (URLs: https only, no credentials)}})'.format(
                  '/'.join(SLOT_LIMITS), IMPORT_MAP_SHAPE))
 
@@ -114,7 +115,7 @@ def check_worktree_config(data):
 
 # Branch tokens; environment names may also contain spaces (never control characters or option-like leading '-').
 CODEX_CLOUD_TOKEN_RE = re.compile(r'^[A-Za-z0-9._:/@+=-]{1,200}$')
-CODEX_CLOUD_KEYS = ('env', 'attempts', 'branch', 'max_file_bytes', 'smoke')
+CODEX_CLOUD_KEYS = ('env', 'attempts', 'branch', 'max_file_bytes', 'smoke', 'stall_after')
 CODEX_CLOUD_MAX_ATTEMPTS = 4  # Codex Cloud's best-of-N maximum
 CODEX_CLOUD_SMOKE_KEYS = ('commands', 'required_env', 'forbidden_env_patterns', 'reachable_urls', 'blocked_urls')
 CODEX_CLOUD_HTTPS_RE = re.compile(
@@ -138,6 +139,9 @@ def check_codex_cloud_config(data):
     if any(key in value and (type(value[key]) is not int or value[key] < 1) for key in ('attempts', 'max_file_bytes')):
         raise ValueError()
     if value.get('attempts', 1) > CODEX_CLOUD_MAX_ATTEMPTS:
+        raise ValueError()
+    if 'stall_after' in value and not (isinstance(value['stall_after'], str) and
+                                       duration_seconds(value['stall_after'])):
         raise ValueError()
     check_codex_cloud_smoke(value.get('smoke', {}))
 

@@ -173,9 +173,16 @@ def cmd_hook(a):
         problems.append('stuck tasks: ' + ', '.join(stuck[:8]) + '; reconcile superseded work or review prune')
     ready = []
     idle = idle_problems(root, all_tasks, tasks, data, ready)
-    old = [t['id'] for t in tasks if t.get('executor') not in data.get('paused', []) and stale(t, a.stale_hours)]
+    stalled, exempt = [], set()
+    for adapter in ADAPTERS.values():
+        found, handled = adapter.hook_problems(root, tasks, data)
+        stalled += found
+        exempt.update(handled)
+    old = [t['id'] for t in tasks if t.get('executor') not in data.get('paused', []) and t['id'] not in exempt and
+           stale(t, a.stale_hours)]
     if old:
         problems.append('stale running: ' + ', '.join(old[:8]) + '; poll/reconcile before retrying')
+    problems += stalled
     problems += extra_check_problems(root, data)
     if idle and not problems and not active and not ready and idle_throttled(root, data):
         print('Executors (shared queue): ' + ' | '.join(idle) + ' (idle reminder throttled by idle_block_every)',

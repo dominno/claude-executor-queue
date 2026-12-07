@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Added
+- Hand-pasted Codex Cloud batches: `assign --executor codex-cloud --pasted --branch codex/cloud-batch-NN` moves a
+  queued codex-cloud task to `running` (records `pasted_at` and the branch, submits nothing, skips the submit slot;
+  an unrecorded id or another executor's task is refused, again under the ledger lock), so the Stop
+  hook no longer calls Codex Cloud idle while the run works. `cloud-collect --branch codex/...` imports the batch:
+  per-task `.agents/cloud-status/<id>.json` reports once a `Cloud-Done: <branch>` trailer is pushed after the claim
+  commit (`Cloud-Run`, `Cloud-Run-Id`, `Cloud-Base`); a claimed run with a task missing its report is a `MISSING`
+  problem. Runs pushed before the claim protocol (no claim commit) fall back to task-id commit prefixes. `verify` and
+  `merge` then work as for cloud tasks. The hook reports a pasted run with no `Cloud-Done` after
+  `codex_cloud.stall_after` (default `4h`) once per run as stalled and never records a failure;
+  `poll`, `codex-cloud-collect` and `codex-cloud-apply` point pasted tasks to `cloud-collect`.
 - Forced `verify` and `merge` require a single-line `--reason` (1–300 characters), stored as
   `force_reason` and displayed by task status and events. The Stop hook warns without blocking
   about legacy forced verify/merge events missing a reason; old ledger entries remain valid.

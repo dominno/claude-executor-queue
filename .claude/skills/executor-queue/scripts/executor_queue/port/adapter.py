@@ -26,6 +26,10 @@ class ExecutorAdapter:
       submits                     `assign --submit` itself submits the task (prepare_assign before the ledger
                                   lock, submit after the assign is recorded); every other executor is launched by
                                   the lead
+      pastes                      `assign --pasted --branch <b>` records a run the user started by hand (moves a
+                                  queued task to running; nothing is submitted)
+      pasted_branch_prefix        `cloud-collect --branch` on a branch with this prefix collects pasted runs
+                                  through collect_pasted, or None
       delivery_label              how a verify refusal names the recorded delivery
       queued_hint                 next step for a queued task ({0} = id), or None for the generic hint
       assign_refusal              why `assign` cannot record this executor, or None
@@ -46,6 +50,12 @@ class ExecutorAdapter:
                                                         (remote fetch, composed prompt); kept on a.prepared
       submit(root, a, dry_run)                          (submits) submit the recorded task and record its receipt;
                                                         dry_run prints the exact command and records nothing
+      prepare_paste(root, a)                            (pastes) checks before the ledger lock; the extra assign
+                                                        fields (sets a.brief from the queued task when omitted)
+      collect_pasted(root, a)                           (pasted_branch_prefix) cloud-collect --branch for a pasted
+                                                        run; returns the exit code
+      hook_problems(root, tasks, settings)              (Stop hook problems, ids exempt from the generic stale
+                                                        check) for this executor's open tasks
       live_process(name, tokens)                        True when a live process is one of this executor's runs
       poll(root, task, stamp, quiet, notes)             refresh one recorded task (poll --id)
       poll_all(root, explicit)                          refresh every recorded task of this executor
@@ -86,6 +96,8 @@ class ExecutorAdapter:
     polled = False
     submits = False
     verify_needs_head = False
+    pastes = False
+    pasted_branch_prefix = None
     delivery_label = None
     queued_hint = None
     assign_refusal = None
@@ -129,6 +141,18 @@ class ExecutorAdapter:
     @staticmethod
     def submit(root, a, dry_run=False):
         return 0
+
+    @staticmethod
+    def prepare_paste(root, a):
+        return {}
+
+    @staticmethod
+    def collect_pasted(root, a):
+        return 0
+
+    @staticmethod
+    def hook_problems(root, tasks, settings):
+        return [], ()
 
     @staticmethod
     def live_process(name, tokens):

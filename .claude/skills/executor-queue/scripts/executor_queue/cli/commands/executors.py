@@ -156,6 +156,10 @@ def cmd_cloud_envelope(a):
 
 def cmd_cloud_collect(a):
     root = ledger.repo_root()
+    owner = next((adapter for adapter in ADAPTERS.values() if adapter.pasted_branch_prefix and a.branch and
+                  a.branch.startswith(adapter.pasted_branch_prefix)), None)
+    if owner:
+        return owner.collect_pasted(root, a)
     tasks, stamp = snapshot(root)
     accepted, relevant, bad, fetch_failed = record_cloud_reports(root, tasks, stamp, a)
     for messages in bad.values():

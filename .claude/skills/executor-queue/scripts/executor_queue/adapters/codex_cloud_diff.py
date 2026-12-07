@@ -223,6 +223,10 @@ def cloud_task(known, tid, command):
     refuse_imported(tid, task, command)
     if task.get('executor') != CODEX_CLOUD:
         fail('{} is a {} task; {} handles codex-cloud tasks only'.format(tid, task.get('executor') or '-', command))
+    if task.get('pasted'):
+        fail('{} is a pasted run on {}: its delivery is that branch, collected with xq.py cloud-collect --branch {}; '
+             '{} handles submitted tasks only'.format(tid, display_name(str(task.get('branch'))),
+                                                      display_name(str(task.get('branch'))), command))
     return task
 
 

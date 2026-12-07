@@ -204,6 +204,65 @@ pass pins its head as the delivery, and `merge` requires that head.
 A rejected attempt: `verify --verdict reject`, then `close --reason rejected`; the next attempt is a new brief run under
 a fresh id.
 
+## Pasted batches
+
+When the user pastes a batch prompt into Codex web by hand (no `codex cloud exec`), xq records and collects the
+run from the branch it pushes, `codex/cloud-batch-NN`:
+
+```sh
+# Each task of the batch was recorded as queued (assign without --submit). Record the hand-over:
+python3 "$xq" assign --id <id> --executor codex-cloud --pasted --branch codex/cloud-batch-NN
+# Later (network): fetch the branch and import the batch.
+python3 "$xq" cloud-collect --branch codex/cloud-batch-NN
+```
+
+`assign --pasted` needs `--branch` (a `codex/` branch) and refuses `--submit`, `--dry-run`, `--queued`, `--worktree`,
+`--job`, `--prompt`, `--follows` and `--read-only`. It moves a queued codex-cloud task to `running` with `pasted`,
+`pasted_at` and `branch`, reusing the queued task's brief unless `--brief` replaces it. An id that is not recorded,
+or a task of another executor or in another state, is refused (queue new work first with `assign` without
+`--submit`); the check runs again under the ledger lock. It submits nothing and skips
+the `limits.codex-cloud` slot check (the run already happened); the id stays reserved, so a later `--submit` with it
+is refused. `poll` prints the collect command instead of calling `codex cloud status`; `poll --wait`,
+`codex-cloud-collect` and `codex-cloud-apply` refuse pasted tasks.
+
+The batch protocol, read from the commits the branch adds to the default branch:
+
+- a claim commit (`batch-NN: claim`) with the trailers `Cloud-Run: codex/cloud-batch-NN`, `Cloud-Run-Id: <id>` and
+  `Cloud-Base: <sha>`; the base must be a commit the claim descends from;
+- per task an implementation commit naming the task id, and `.agents/cloud-status/<id>.json` with the cloud report
+  fields (`task`, `status` done|failed|blocked, `summary`, `tests` [{cmd, result}], `head`, `base`, `utc`, `branch`)
+  plus an optional `blocker` (string or null), validated as for cloud reports;
+- a batch file `.agents/cloud-status/batch-NN.json` (any JSON; its hash is recorded, it is not a task);
+- a last commit with the trailer `Cloud-Done: codex/cloud-batch-NN`.
+
+`cloud-collect --branch codex/...` (alone: `--discover` and `--batch` are refused) reads only status files the
+branch changes, so reports merged from earlier batches are never read again. With a claim and no `Cloud-Done` it
+collects nothing, records the claim (`cloud_claim`, `cloud_claim_at`, `cloud_run_id`) on the running tasks and
+prints `WAITING` (and `STALLED` past `codex_cloud.stall_after`). After `Cloud-Done` it records one finish per task
+with `head`, `base` (the Cloud-Base), `tests`, `report`, `report_sha256`, `branch` and `cloud_collected`
+(`status-file`). With a claim, every pasted task on the branch needs its status file: a missing one is `MISSING`
+(a problem), never a delivery. Runs pushed before the claim protocol (no claim commit) are collected at any time,
+with the fork point from the default branch as base: from status files when present, else from the newest commit
+whose subject starts with the task id (`cloud_collected: commit-prefix`, no tests); a task with neither stays running
+(`PENDING`), or is `MISSING` once a `Cloud-Done` is pushed. A status file that appears later for a task collected
+from its commit prefix prints `CHANGED <id>` (nothing recorded; review it before verifying). A status file of a
+queued (not pasted) task, an invalid report, a bad Cloud-Base or a shared done head is a `PROBLEM`, and then nothing
+is recorded (exit 1).
+
+`verify` and `merge` then work as for cloud tasks: the recorded head needs no `--head`, a descendant head replaces
+it, sibling reports cloud-collect recorded and batch files are not sensitive hits in later tasks' ranges, and
+commits after the verified head that change only those files (or empty commits whose `Cloud-Done`/`Cloud-Run`
+trailer names a pasted task's branch) are listed as status
+commits instead of refusing the merge. There is no declared-Files scope check, as for cloud.
+
+The Stop hook counts pasted tasks as running (not idle) and leaves them out of the generic stale check. When no
+`Cloud-Done` was collected `codex_cloud.stall_after` (default `4h`) after the recorded claim commit (or after the
+paste, when no claim was collected), it reports the run once as stalled (keyed on the branch and its earliest
+paste, so a claim collected later does not report it again); a private stamp in `.agents/review/codex-cloud/` keeps
+later hooks quiet, and a stamp that cannot be written warns and reports again. It never records a failure: check the
+run in Codex web, then
+collect or record `finish --status failed` yourself.
+
 ## Provisional parsers
 
 The exact output of `codex cloud exec` and `codex cloud status` (codex-cli 0.160.0) was not observed when this executor
