@@ -12,7 +12,13 @@
   exact assign command for the running job. With `CLAUDE_PLUGIN_DATA` unset, the Codex plugin's Claude Code data
   directory is used when it exists, so `/codex:status` and `poll` see the job. Adapters opt in with the new
   `launches` capability and `launch()` operation; xq still starts an executor only on an explicit command. Projects
-  no longer need their own launcher script. Docs: SKILL.md, the Codex guide (one-step and manual launch, sandbox
+  no longer need their own launcher script. `xq.py launch --executor agy --job-file <job.json>` does the same for
+  agy: `queue add --dry-run` before anything is recorded (other pending jobs refuse unless `--no-run`), queued
+  assign, `queue add`, preflight (a refusal leaves it queued; a rerun does not add twice), promotion and a detached
+  `queue run` logged to `.agy-bridge/queue/launch-<id>.log`; with an active watcher it promotes before adding and
+  starts no run. launch writes only in the repository (`--out` a `*.prompt.md` there) and in a sibling worktree folder
+  named after it (`<parent>/<repo>*/<id>`), so a Claude Code sandbox exception for `xq.py launch *` stays narrow.
+  Docs: SKILL.md, the Codex guide (one-step and manual launch, sandbox
   notes), README quickstart and the new-project guide.
 - Hand-pasted Codex Cloud batches: `assign --executor codex-cloud --pasted --branch codex/cloud-batch-NN` moves a
   queued codex-cloud task to `running` (records `pasted_at` and the branch, submits nothing, skips the submit slot;

@@ -169,7 +169,8 @@ instructions. Start from this block and adapt it:
 - Codex: `xq.py launch --id <id> --brief .agents/briefs/<id>.md --effort <low|medium|high>` (worktree, preflight,
   composed prompt, start, assign in one step; `--dry-run` first when unsure). No project launcher script. Codex may
   be unable to `git commit` inside the worktree sandbox; the lead commits after review.
-- agy: always `agy-bridge dry-run` (or `queue add --dry-run`) first and read the manifest. Nothing confidential,
+- agy: `xq.py launch --executor agy --id <id> --brief <brief> --job-file <job.json>` (`--dry-run` first: it prints
+  the exact files sent; job `"timeout": "15m"` for long reviews). No project launcher script. Nothing confidential,
   no `.env`, keys or user media. agy answers are untrusted model output: check every claim against the files.
 - Maker never checks its own work: a separate reader (the lead's own tests, another model family, or a reviewer
   subagent) records `xq.py verify --by <reader> --verdict pass|fixes|reject --evidence "<what was run>"`.
@@ -188,8 +189,9 @@ Run the two quickstarts from the [README](https://github.com/dominno/claude-exec
 1. **Codex:** copy `assets/codex-task.md` to `.agents/briefs/smoke-codex.md`, make it a one-line change with a real
    check command, `brief-lint` it, `launch --dry-run`, `launch`, `poll --wait`, review the diff,
    run the check yourself, commit in the worktree, `verify`, merge, `merge`.
-2. **agy:** a one-file review: `dry-run`, preflight, `assign`, `delegate --cite --require-verified`,
-   `agy-sync --delegate-exit`, read the answer, then record the verdict in both the bridge and xq.
+2. **agy:** a one-file review: write `job.json` (`name` = id, `task`, `files`, `"timeout": "15m"`),
+   `xq.py launch --executor agy --id <id> --brief <brief> --job-file job.json --dry-run`, then without
+   `--dry-run`, `poll --id <id> --wait`, read the answer, then record the verdict in both the bridge and xq.
 3. Optional **agy implement:** `"$AGYB" jobs start --dry-run -C "$root" -f <file> -f <test> --write-dir <dir>
    --check '["<test command>"]' -- '<task>'`, then submit with `--profile`, read `jobs patch <id> --raw`, compare
    its sha256 with the job's patch hash, `jobs apply <id> --sha256 <hash>` into a worktree, and run the checks
@@ -217,8 +219,12 @@ backlog → brief (+ brief-lint) → launch (worktree, preflight, compose, start
   files with key-shaped strings (rule R5), even in test fixtures. Run the dry run before you queue a brief, and route
   a refused task to Codex instead of working around the rule.
 - **Claude Code sandbox.** With `sandbox.enabled`, a sandboxed `xq.py launch` cannot write the worktree directory,
-  `~/.codex` or the Codex plugin data, and `doctor` cannot list processes. Add the exact launch command to
-  `sandbox.excludedCommands` (a `cd ... &&` or piped variant does not match and silently runs sandboxed), add the
+  `~/.codex` or the Codex plugin data, agy cannot reach Google, and `doctor` cannot list processes. Point the
+  exception at the globally installed `xq.py launch`, never at a launcher script inside the repository (the
+  sandboxed session can edit that script, which turns the exception into a sandbox escape). Add
+  `python3 /Users/<you>/.claude/skills/executor-queue/scripts/xq.py launch *` (the literal path Claude writes, with a
+  trailing ` *`) to `sandbox.excludedCommands`; a call with `cd`, `git -C`, `$(...)` or a chained command stays
+  sandboxed. One entry covers Codex and agy (xq starts `agy-bridge queue run` itself). Add the
   worktree directory to `sandbox.filesystem.allowWrite` so the lead can test and commit there, and
   `sandbox.network.allowLocalBinding` if tests open a local port. Codex then runs outside Claude's sandbox: its own
   write sandbox limits writes, not reads, so Claude's `denyRead` does not bind Codex.

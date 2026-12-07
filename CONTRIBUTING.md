@@ -30,7 +30,8 @@ at 125 lines or fewer and links only inside the skill directory.
   means subclassing `ExecutorAdapter`, registering it there and adding its name to `EXECUTORS`.
 - **CLI** (`executor_queue/cli/`) holds the argparse parser (`parser.py`), the entry point (`main.py`) and the
   `cmd_*` handlers by area in `commands/`: `setup.py` (doctor, preflight, init, import, assign, brief-lint, compose),
-  `launch.py` (launch: worktree, preflight, compose, the adapter's `launch` and assign in one step), `worktree.py`,
+  `launch.py` (launch: worktree executors get worktree, preflight, compose, the adapter's `launch` and assign; others
+  get the adapter's `stage_launch`, a queued assign, preflight, promotion and `launch`), `worktree.py`,
   `record.py` (finish, verify, merge, ack, close), `read.py` (status, events, hook, pause) and `executors.py` (poll, agy-sync,
   cloud-envelope, cloud-collect, codex-cloud-collect, codex-cloud-apply). Nothing imports the CLI.
 

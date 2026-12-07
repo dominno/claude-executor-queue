@@ -137,8 +137,14 @@ No executor receives permission for paid calls, network, push or merge merely by
    (`~/.claude/plugins/data/codex-openai-codex`, or under `CLAUDE_CONFIG_DIR`) when it exists, so `/codex:status`
    and `poll` find the job, and records it as `codex_state_root`.
    Under a Claude Code sandbox the launch writes outside the repository (the worktree directory, `~/.codex`, the plugin
-   data directory) and `doctor`/`preflight` may not see processes: add the exact command to
-   `sandbox.excludedCommands` (a compound command such as `cd ... && ...` does not match), or let the user run it.
+   data directory) and `doctor`/`preflight` may not see processes: add it to `sandbox.excludedCommands` with a
+   trailing ` *`, as the literal text Claude writes, e.g.
+   `python3 /Users/<you>/.claude/skills/executor-queue/scripts/xq.py launch *` (a call with `cd`, `git -C`, `$(...)`
+   or another chained command stays sandboxed), or let the user run it. Point the exception at the installed xq,
+   never at a launcher script in the repository: the sandboxed session can edit that script. launch keeps its own
+   writes narrow for this: `--out` only as a `*.prompt.md` inside the repository, and a new worktree only in a
+   sibling folder named after the repository (`<parent>/<repo>*/<id>`, the default `../<repo>-worktrees`); other
+   layouts create the worktree with `xq.py worktree` and pass `--worktree` (it must be a worktree of this repository).
 
    **Manual launch (custom launchers):** immediately before every Codex launch (including retries/resumes), run
    preflight and proceed only on exit 0.

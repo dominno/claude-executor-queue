@@ -95,6 +95,19 @@ files are pasted into the prompt and the conversation stays in that remote proje
 explicitly asks for a remote agent; the account's running-environment limit yields exit 10. xq records the job
 the same way.
 
+**One step:** `python3 "$xq" launch --executor agy --id <id> --brief .agents/briefs/<id>.md --job-file job.json`
+validates the job with `queue add --dry-run` (printing the files it sends) before anything is recorded, refuses
+when other jobs are pending (they would be sent too; `--no-run` adds and promotes without running), records the
+queued assign, adds the job, runs preflight (a refusal leaves the task queued; a rerun finds the job pending and does
+not add it twice), promotes the assignment and starts `"$AGYB" queue run --repo "$root"` detached, with its output
+in `.agy-bridge/queue/launch-<id>.log`, so no tool timeout can interrupt it. With an active watcher it runs
+preflight and promotes first, then adds, and starts no run. `--dry-run` changes nothing. Then
+`python3 "$xq" poll --id <id> --wait`. The job's `timeout` defaults to `5m` (exit 12 when exceeded); set
+`"timeout": "15m"` or more for long reviews. Codex-only options (`--effort`, `--model`, `--worktree`) are refused:
+an agy model goes in the job file.
+
+Manual steps (custom launchers):
+
 1. Use `assign --queued` and `"$AGYB" queue add job.json --repo "$root"` to stage each job. Use the bridge's
    default queue and result directories so xq can reconcile the artifacts.
 2. Inspect the entire pending set in `.agy-bridge/queue/`. Confirm that every `.job` matches a current xq

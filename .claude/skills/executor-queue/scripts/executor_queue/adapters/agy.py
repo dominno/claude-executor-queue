@@ -13,6 +13,7 @@ from ..port.adapter import ExecutorAdapter
 from ..port.discovery import binary_source, shell_assignment
 from ..port.runner import PROCESS_NAMES
 from . import agy_sync
+from .agy_launch import agy_run, agy_stage
 from .agy_sync import agy_runner_active, AGY_STATE_DIR, import_agy_refusal
 
 
@@ -167,6 +168,7 @@ class AgyAdapter(ExecutorAdapter):
     skill = ('agy-bridge', 'scripts/agy-bridge')
     idle_alert_needs_keep_busy = True
     polled = True
+    launches = True
     queued_hint = 'promote with assign --id {0} --executor agy --brief <b> before queue run/delegate'
     private_state = (AGY_STATE_DIR,)
 
@@ -177,6 +179,14 @@ class AgyAdapter(ExecutorAdapter):
     @staticmethod
     def check_assign_artifacts(root, a, previous):
         return agy_assign_artifacts(root, a, previous)
+
+    @staticmethod
+    def stage_launch(root, a, dry_run=False):
+        agy_stage(root, a, dry_run)
+
+    @staticmethod
+    def launch(root, a, worktree, prompt, dry_run=False):
+        return agy_run(root, a, dry_run)
 
     @staticmethod
     def import_promoted_run(root, tid):

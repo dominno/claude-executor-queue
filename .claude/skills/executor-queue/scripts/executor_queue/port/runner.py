@@ -92,6 +92,19 @@ def open_process(argv, cwd=None, env=None):
                             env=process_env(argv, env))
 
 
+def spawn_detached(argv, log_path, cwd=None, env=None):
+    """Start argv in a new session with stdin closed and stdout/stderr appended to log_path (created 0600, never
+    through a symlink); returns the pid. The caller observes the process later (live process scan, its artifacts)."""
+    fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd,
+                                   start_new_session=True, close_fds=True)
+    finally:
+        os.close(fd)
+    process.returncode = 0  # never waited for here: keeps the interpreter from warning about a running child
+    return process.pid
+
+
 def git(*args, check=True, cwd=None):
     network = args and args[0] in ('fetch', 'ls-remote')
     r = run(['git', *args], cwd=cwd, timeout=GIT_NETWORK_TIMEOUT if network else 30,

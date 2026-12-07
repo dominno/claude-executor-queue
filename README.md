@@ -5,7 +5,7 @@ The agent can be Codex, Codex Cloud, the agy reviewer (Google Antigravity throug
 web. The `xq` helper records what was assigned, what came back and who checked it independently, so delegated work
 is not lost and is not merged unreviewed. xq never sends files, commits, pushes or merges. It starts an agent only
 when you ask it to: `xq.py launch` creates a Codex task's worktree, checks capacity, composes the prompt, starts Codex
-and records the task in one step, and `assign --executor codex-cloud --submit` submits the task it has just recorded
+and records the task in one step (for agy it validates, queues, records and runs the review job), and `assign --executor codex-cloud --submit` submits the task it has just recorded
 with `codex cloud exec`. Every other agent you launch yourself.
 
 If your project's AGENTS.md or CLAUDE.md already defines its own task queue, the skill follows that queue instead.

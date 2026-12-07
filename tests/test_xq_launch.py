@@ -9,6 +9,22 @@ import pytest
 
 from conftest import load_xq
 
+FAKE_BRIDGE = '''import json, os, sys
+args = sys.argv[1:]
+with open(os.environ['FAKE_BRIDGE_LOG'], 'a') as log:
+    log.write(json.dumps(args) + '\\n')
+repo = args[args.index('--repo') + 1]
+queue = os.path.join(repo, '.agy-bridge', 'queue')
+if args[:2] == ['queue', 'add']:
+    job = json.load(open(args[2]))
+    print('would send: ' + ', '.join(job['files']))
+    if '--dry-run' not in args:
+        os.makedirs(queue, exist_ok=True)
+        open(os.path.join(queue, job['name'] + '.job'), 'w').write(json.dumps(job))
+elif args[:2] == ['queue', 'run']:
+    print('ran')
+'''
+
 FAKE_NODE = '''import json, os, sys
 with open(os.environ['FAKE_NODE_LOG'], 'a') as log:
     log.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(),
@@ -54,7 +70,18 @@ def L(tmp_path, monkeypatch, isolated_queue_environment):
     companion = home / 'codex/scripts/codex-companion.mjs'
     companion.parent.mkdir(parents=True)
     companion.write_text('', encoding='utf-8')
-    monkeypatch.setattr(xq.module_of('plugin_binary'), 'plugin_binary', lambda kind, *a, **k: str(companion))
+    bridge = home / 'agy-bridge'
+    bridge.write_text('#!' + sys.executable + '\n' + FAKE_BRIDGE, encoding='utf-8')
+    bridge.chmod(0o755)
+    monkeypatch.setattr(xq.module_of('plugin_binary'), 'plugin_binary',
+                        lambda kind, *a, **k: str({'codex': companion, 'agy': bridge}[kind]))
+    agy_brief = '.agents/briefs/review.md'
+    (repo / agy_brief).write_text('# Review\n\nResult: a list of defects in `src/app.py`.\n\n## Acceptance\n\n'
+                                  'Files: none\nChecks: the lead reproduces each claim\nNotes: none\n', encoding='utf-8')
+    job = tmp_path / 'review.json'
+    job.write_text(json.dumps({'name': 'review', 'task': 'Review src/app.py.', 'files': ['src/app.py'],
+                               'timeout': '15m'}), encoding='utf-8')
+    monkeypatch.setenv('FAKE_BRIDGE_LOG', str(tmp_path / 'bridge.jsonl'))
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir()
     node = bin_dir / 'node'
@@ -163,6 +190,111 @@ def test_failed_record_after_launch_prints_the_assign_command(L, monkeypatch):
     assert '--job task-abc-123 --worktree ' + str(L.wt) in message
 
 
-def test_executor_that_xq_does_not_launch_is_refused(L):
+def test_executor_that_xq_does_not_launch_is_not_offered(L):
     with pytest.raises(SystemExit):
-        L.cli('launch', '--id', 'task', '--brief', L.brief, '--executor', 'agy')
+        L.cli('launch', '--id', 'task', '--brief', L.brief, '--executor', 'cloud')
+
+
+def bridge_calls(L):
+    log = L.tmp_path / 'bridge.jsonl'
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def agy(L, *extra, tid='review'):
+    return L.cli('launch', '--executor', 'agy', '--id', tid, '--brief', L.agy_brief, '--job-file', str(L.job), *extra)
+
+
+def wait_for(path, seconds=10):
+    import time
+    deadline = time.time() + seconds
+    while time.time() < deadline and not (path.exists() and path.read_text()):
+        time.sleep(0.05)
+    return path.read_text() if path.exists() else ''
+
+
+def test_agy_launch_validates_queues_promotes_and_runs_detached(L, capsys):
+    assert agy(L) == 0
+    out = capsys.readouterr().out
+    assert 'launched review: agy run by queue run pid' in out and 'poll --id review --wait' in out
+    log = L.repo / '.agy-bridge/queue/launch-review.log'
+    assert 'ran' in wait_for(log)
+    root = str(L.repo)
+    assert bridge_calls(L) == [['queue', 'add', str(L.job), '--repo', root, '--dry-run'],
+                               ['queue', 'add', str(L.job), '--repo', root], ['queue', 'run', '--repo', root]]
+    events = [e for e in L.xq.events(L.repo) if e.get('event') == 'assign']
+    assert [e['queued'] for e in events] == [True, False]
+    task = L.xq.state(L.repo)['review']
+    assert task['status'] == 'running' and 'effort' not in task
+
+
+def test_agy_dry_run_shows_the_files_and_records_nothing(L, capsys):
+    assert agy(L, '--dry-run') == 0
+    out = capsys.readouterr().out
+    assert 'would send: src/app.py' in out and 'would run (detached): ' in out
+    assert bridge_calls(L) == [['queue', 'add', str(L.job), '--repo', str(L.repo), '--dry-run']]
+    assert L.xq.state(L.repo) == {} and not (L.repo / '.agy-bridge/queue/review.job').exists()
+
+
+def test_agy_refuses_other_pending_jobs_before_recording(L):
+    queue = L.repo / '.agy-bridge/queue'
+    queue.mkdir(parents=True)
+    (queue / 'someone-else.job').write_text('{}')
+    with pytest.raises(SystemExit) as exc:
+        agy(L)
+    assert 'someone-else' in str(exc.value) and 'nothing was recorded or added' in str(exc.value)
+    assert L.xq.state(L.repo) == {} and not (queue / 'review.job').exists()
+    assert agy(L, '--no-run') == 0
+    assert L.xq.state(L.repo)['review']['status'] == 'running'
+    assert ['queue', 'run', '--repo', str(L.repo)] not in bridge_calls(L)
+
+
+def test_agy_preflight_refusal_leaves_it_queued_and_a_rerun_does_not_add_twice(L, capsys):
+    L.counts['agy'] = 1
+    with pytest.raises(SystemExit) as exc:
+        agy(L)
+    assert 'stays queued' in str(exc.value)
+    assert L.xq.state(L.repo)['review']['status'] == 'queued'
+    L.counts['agy'] = 0
+    assert agy(L) == 0
+    assert 'job already pending' in capsys.readouterr().out
+    adds = [c for c in bridge_calls(L) if c[:2] == ['queue', 'add'] and '--dry-run' not in c]
+    assert len(adds) == 1
+    wait_for(L.repo / '.agy-bridge/queue/launch-review.log')
+
+
+def test_agy_with_active_watcher_promotes_before_adding_and_starts_no_run(L, monkeypatch, capsys):
+    for name in ('agy_runner_active',):
+        for module in (L.xq.module_of('agy_stage'), L.xq.module_of('AgyAdapter'), L.xq.module_of(name)):
+            monkeypatch.setattr(module, name, lambda root: True, raising=False)
+    assert agy(L) == 0
+    assert 'run by the active bridge watcher' in capsys.readouterr().out
+    assert [e['queued'] for e in L.xq.events(L.repo) if e.get('event') == 'assign'] == [False]
+    assert ['queue', 'run', '--repo', str(L.repo)] not in bridge_calls(L)
+
+
+def test_agy_job_name_must_equal_the_id(L):
+    with pytest.raises(SystemExit) as exc:
+        agy(L, tid='other')
+    assert "name 'review'" in str(exc.value)
+    assert bridge_calls(L) == [] and L.xq.state(L.repo) == {}
+
+
+def test_codex_only_options_are_refused_for_agy(L):
+    with pytest.raises(SystemExit) as exc:
+        agy(L, '--effort', 'high')
+    assert 'apply only to an executor with a worktree' in str(exc.value)
+
+
+def test_launch_writes_only_in_the_repository_and_beside_it(L):
+    for out in (str(L.tmp_path / 'elsewhere.prompt.md'), '.agents/review/task.txt', '../x.prompt.md'):
+        with pytest.raises(SystemExit) as exc:
+            L.launch('--out', out)
+        assert '--out must be a *.prompt.md path inside the repository' in str(exc.value)
+    for directory in (str(L.home / '.config'), '.agents/wt', '..', '../other-worktrees'):
+        (L.repo / '.agents/config.json').write_text(json.dumps({'worktree': {'dir': directory}}), encoding='utf-8')
+        with pytest.raises(SystemExit) as exc:
+            L.launch()
+        assert 'worktree.dir must place task worktrees beside the repository' in str(exc.value)
+    assert L.calls() == [] and L.xq.state(L.repo) == {}
+    (L.repo / '.agents/config.json').write_text(json.dumps({'worktree': {'dir': '../repo-wt'}}), encoding='utf-8')
+    assert L.launch() == 0 and L.xq.state(L.repo)['task']['worktree'] == str((L.tmp_path / 'repo-wt/task').resolve())

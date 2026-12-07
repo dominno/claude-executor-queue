@@ -26,7 +26,9 @@ class ExecutorAdapter:
       submits                     `assign --submit` itself submits the task (prepare_assign before the ledger
                                   lock, submit after the assign is recorded); every other executor is launched by
                                   the lead
-      launches                    `launch` starts the task itself (launch(), then the usual assign record)
+      launches                    `xq.py launch` starts the task: a worktree_delivery executor through launch() before
+                                  the assign; any other through stage_launch() and launch() around a queued assign
+                                  and its promotion
       pastes                      `assign --pasted --branch <b>` records a run the user started by hand (moves a
                                   queued task to running; nothing is submitted)
       pasted_branch_prefix        `cloud-collect --branch` on a branch with this prefix collects pasted runs
@@ -51,9 +53,12 @@ class ExecutorAdapter:
                                                         (remote fetch, composed prompt); kept on a.prepared
       submit(root, a, dry_run)                          (submits) submit the recorded task and record its receipt;
                                                         dry_run prints the exact command and records nothing
-      launch(root, a, worktree, prompt, dry_run)        (launches) start the task in the worktree with the composed
-                                                        prompt; returns the job id; dry_run prints the command and
-                                                        starts nothing (returns None)
+      launch(root, a, worktree, prompt, dry_run)        (launches) start the task; worktree executors: in the worktree
+                                                        with the composed prompt, returning the job id; others: after
+                                                        the promotion, returning a label of what runs it (None: left
+                                                        queued); dry_run prints the command and starts nothing
+      stage_launch(root, a, dry_run)                    (launches, no worktree) validate (dry_run) or hand over the
+                                                        executor's job before preflight and promotion
       prepare_paste(root, a)                            (pastes) checks before the ledger lock; the extra assign
                                                         fields (sets a.brief from the queued task when omitted)
       collect_pasted(root, a)                           (pasted_branch_prefix) cloud-collect --branch for a pasted
@@ -149,6 +154,10 @@ class ExecutorAdapter:
 
     @staticmethod
     def launch(root, a, worktree, prompt, dry_run=False):
+        return None
+
+    @staticmethod
+    def stage_launch(root, a, dry_run=False):
         return None
 
     @staticmethod
