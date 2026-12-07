@@ -5,8 +5,9 @@ Claim protocol: the run first pushes a claim commit whose trailers are `Cloud-Ru
 `Cloud-Base: <sha>`, then per task an implementation commit naming the task id and a status file
 .agents/cloud-status/<id>.json (the cloud report fields plus an optional blocker), a batch file
 .agents/cloud-status/batch-NN.json, and last a commit with the trailer `Cloud-Done: <branch>`. Nothing is collected
-before Cloud-Done. A run without a claim commit (started before the protocol) is collected from status files when
-present, otherwise from the newest commit whose subject starts with the task id; a task with neither stays running.
+before Cloud-Done, and then every pasted task needs its status file (a missing one is MISSING, never a delivery). A
+run without a claim commit (started before the protocol) is collected from status files when present, otherwise from
+the newest commit whose subject starts with the task id; a task with neither stays running.
 Only status files the branch changes (base..branch) count, so reports merged from earlier batches are never read.
 """
 
@@ -236,6 +237,11 @@ class PastedCollection:
             if task.get('report_sha256') and task['report_sha256'] != report_hash(data):
                 self.problems.append('CHANGED {}: the status file differs from the collected report; reconcile '
                                      'explicitly'.format(stem))
+            elif task.get('cloud_collected') == 'commit-prefix':
+                reported = data.get('status') if isinstance(data, dict) else None
+                self.lines.append('CHANGED {}: a status file (status {}) appeared after the task was collected as {} '
+                                  'from its task-id commit (commit-prefix); nothing recorded, review it before '
+                                  'verifying'.format(stem, display_name(str(reported))[:40], task.get('status')))
             else:
                 self.lines.append('SKIP {}: already collected ({})'.format(stem, task.get('status')))
         else:
@@ -288,13 +294,18 @@ class PastedCollection:
         return None
 
     def prefix_entry(self, tid):
+        if self.run['claim']:  # Claimed and Cloud-Done: the run had to report every task.
+            self.problems.append('MISSING {}: no status file on {}; a claimed run reports every task (the task-id '
+                                 'commit fallback is only for runs without a claim commit)'.format(
+                                     tid, display_name(self.branch)))
+            return
         found = self.prefix_commit(tid)
         if found:
             sha, subject = found
             summary = 'collected from task-id commit {} on {} (no status file): {}'.format(
                 short(sha), self.branch, display_name(subject)[:300])
             self.finish(tid, 'done', summary, sha, [], 'commit-prefix')
-        elif self.run['claim'] or self.run['done']:
+        elif self.run['done']:
             self.problems.append('MISSING {}: no status file and no commit starting with {} on {}'.format(
                 tid, tid, display_name(self.branch)))
         else:
@@ -358,11 +369,12 @@ def pasted_reviewed_statuses(root, task, tid, head):
     return exempt
 
 
-def pasted_status_only(root, commit, ids):
-    """True for a commit that changes only status files of pasted tasks or batch files, or an empty Cloud-* commit."""
+def pasted_status_only(root, commit, ids, branches):
+    """True for a commit that changes only status files of pasted tasks or batch files, or an empty commit whose
+    Cloud-Done or Cloud-Run trailer names a pasted task's branch."""
     paths = commit_paths(root, commit)
     if not paths:
         found = trailers(runner.git('log', '-1', '--format=%B', commit, cwd=root))
-        return bool(found.get('Cloud-Done') or found.get('Cloud-Run'))
+        return found.get('Cloud-Done') in branches or found.get('Cloud-Run') in branches
     stems = [status_stem(path) for path in paths]
     return all(stem is not None and (stem in ids or BATCH_FILE_RE.fullmatch(stem)) for stem in stems)

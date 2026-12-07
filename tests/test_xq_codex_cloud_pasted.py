@@ -41,7 +41,7 @@ def p(c):  # noqa: F811
     def push_batch(branch, steps, start=None, cloud_base=None):
         """Build and push branch from start (default: the fixture base). Steps: ('claim', run id),
         ('impl', id[, subject]), ('status', id, fields), ('batchfile', name, data), ('done',),
-        ('file', path, text, subject). Returns (implementation heads by id, branch tip)."""
+        ('file', path, text, subject), ('empty', trailer paragraph). Returns (implementation heads by id, branch tip)."""
         start = start or c.base
         c.git('checkout', '-q', '-B', 'work-batch', start)
         heads = {}
@@ -65,6 +65,8 @@ def p(c):  # noqa: F811
                 write_commit(step[1], step[2], step[3])
             elif kind == 'done':
                 c.git('commit', '-q', '--allow-empty', '-m', 'batch: done', '-m', 'Cloud-Done: ' + branch)
+            elif kind == 'empty':
+                c.git('commit', '-q', '--allow-empty', '-m', 'batch: note', '-m', step[1])
         tip = c.git('rev-parse', 'HEAD')
         c.git('push', '-q', '--force', 'origin', 'HEAD:refs/heads/' + branch)
         c.git('checkout', '-q', 'main')
@@ -115,12 +117,22 @@ def test_pasted_is_not_limited_by_the_submit_slot(p):
     assert all(c.state(t)['status'] == 'running' for t in ('a', 'b', 'c3'))
 
 
-def test_pasted_records_a_new_id_with_a_brief(p):
+def test_pasted_refuses_an_unrecorded_id(p):
+    # Only a queued task moves to running: a mistyped id must not become a phantom running task.
     c = p.c
-    with pytest.raises(SystemExit, match='--brief'):
-        p.paste('fresh')
-    assert p.paste('fresh', B3, '--brief', '.agents/briefs/greet.md') == 0
-    assert c.state('fresh')['status'] == 'running'
+    for extra in ((), ('--brief', '.agents/briefs/greet.md')):
+        with pytest.raises(SystemExit, match='not recorded; queue it first'):
+            p.paste('fresh', B3, *extra)
+    assert c.state('fresh') == {}
+
+
+def test_pasted_brief_overrides_the_queued_brief(p):
+    c = p.c
+    p.queue('a')
+    other = c.repo / '.agents/briefs/other.md'
+    other.write_text((c.repo / '.agents/briefs/greet.md').read_text(encoding='utf-8'), encoding='utf-8')
+    assert p.paste('a', B3, '--brief', '.agents/briefs/other.md') == 0
+    assert c.state('a')['brief'].endswith('.agents/briefs/other.md')
 
 
 @pytest.mark.parametrize('extra, message', [
@@ -154,6 +166,32 @@ def test_pasted_applies_only_to_codex_cloud(p):
     with pytest.raises(SystemExit, match='codex-cloud'):
         c.cli('assign', '--id', 'x', '--executor', 'agy', '--brief', '.agents/briefs/greet.md', '--pasted',
               '--branch', B3)
+
+
+@pytest.mark.parametrize('executor', ['codex', 'agy'])
+def test_pasted_refuses_a_queued_task_of_another_executor(p, executor):
+    c = p.c
+    assert c.cli('assign', '--id', 'x', '--executor', executor, '--brief', '.agents/briefs/greet.md',
+                 '--queued') == 0
+    with pytest.raises(SystemExit, match='executor ' + executor):
+        p.paste('x')
+    task = c.state('x')
+    assert task['status'] == 'queued' and task['executor'] == executor and not task.get('pasted')
+
+
+def test_pasted_rechecks_the_task_under_the_ledger_lock(p, monkeypatch):
+    # The task can change between the unlocked prepare and the locked record: record_assign checks it again.
+    c = p.c
+    adapter = c.xq.module_of('CodexCloudAdapter').CodexCloudAdapter
+    monkeypatch.setattr(adapter, 'prepare_paste', staticmethod(
+        lambda root, a: dict(pasted=True, pasted_at='2026-12-07T10:00:00Z', branch=a.branch)))
+    assert c.cli('assign', '--id', 'x', '--executor', 'codex', '--brief', '.agents/briefs/greet.md',
+                 '--queued') == 0
+    with pytest.raises(SystemExit, match='executor codex'):
+        p.paste('x', B3, '--brief', '.agents/briefs/greet.md')
+    with pytest.raises(SystemExit, match='not recorded'):
+        p.paste('fresh', B3, '--brief', '.agents/briefs/greet.md')
+    assert c.state('x')['status'] == 'queued' and c.state('fresh') == {}
 
 
 def test_pasted_refuses_a_running_or_submitted_task_and_reserves_the_id(p):
@@ -225,6 +263,23 @@ def test_legacy_batch_leaves_tasks_without_a_commit_running(p, capsys):
     assert c.state('a')['status'] == 'done' and c.state('b')['status'] == 'running'
 
 
+def test_status_file_after_a_prefix_collection_is_reported(p, capsys):
+    c = p.c
+    p.queue('a')
+    assert p.paste('a', B2) == 0
+    heads, _ = p.push_batch(B2, [('impl', 'a')])
+    assert p.collect(B2) == 0
+    assert c.state('a')['cloud_collected'] == 'commit-prefix'
+    p.push_batch(B2, [('impl', 'a'), ('status', 'a', {'status': 'failed', 'summary': 'tests fail',
+                                                      'head': heads['a']})])
+    rows = len(p.ledger_rows())
+    capsys.readouterr()
+    assert p.collect(B2) == 0
+    out = capsys.readouterr().out
+    assert 'CHANGED a' in out and 'failed' in out and 'commit-prefix' in out
+    assert len(p.ledger_rows()) == rows and c.state('a')['status'] == 'done'
+
+
 def test_prefix_needs_a_whole_task_id(p):
     c = p.c
     p.queue('a')
@@ -272,14 +327,17 @@ def test_claim_protocol_collects_status_files_after_cloud_done(p, capsys):
     assert 'foreign' not in out  # the batch file is not a task
 
 
-def test_claim_protocol_falls_back_to_the_prefix_after_cloud_done(p):
+def test_claim_protocol_never_falls_back_to_the_prefix(p, capsys):
+    # A claimed run that skipped a report broke the protocol: its task-id commit is not a delivery.
     c = p.c
     p.queue('a', 'b')
     assert p.paste('a') == 0 and p.paste('b') == 0
-    heads, _ = p.push_batch(B3, [('claim', 'run-3'), ('impl', 'a'), ('status', 'a', {}), ('impl', 'b'), ('done',)])
-    assert p.collect() == 0
-    assert c.state('b')['status'] == 'done' and c.state('b')['head'] == heads['b']
-    assert c.state('b')['cloud_collected'] == 'commit-prefix'
+    p.push_batch(B3, [('claim', 'run-3'), ('impl', 'a'), ('status', 'a', {}), ('impl', 'b'), ('done',)])
+    capsys.readouterr()
+    assert p.collect() == 1
+    out = capsys.readouterr().out
+    assert 'MISSING b' in out and 'no status file' in out and 'nothing recorded' in out
+    assert c.state('a')['status'] == c.state('b')['status'] == 'running'
 
 
 def test_cloud_done_with_a_missing_task_is_a_problem_and_records_nothing(p, capsys):
@@ -398,6 +456,19 @@ def test_verify_and_merge_work_as_for_cloud_tasks(p, capsys):
         c.cli('merge', '--id', 'a', '--commit', merge)
 
 
+def test_merge_refuses_an_empty_commit_naming_another_branch(p):
+    c = p.c
+    p.queue('a')
+    assert p.paste('a') == 0
+    _, tip = p.push_batch(B3, [('claim', 'run-3'), ('impl', 'a'), ('status', 'a', {}),
+                               ('empty', 'Cloud-Done: codex/elsewhere'), ('done',)])
+    assert p.collect() == 0
+    assert c.cli('verify', '--id', 'a', '--by', 'reader', '--verdict', 'pass', '--evidence', 'pytest: 3 passed') == 0
+    c.git('merge', '-q', '--no-ff', '-m', 'merge batch 03', tip)
+    with pytest.raises(SystemExit, match='not part of verified head'):
+        c.cli('merge', '--id', 'a', '--commit', c.git('rev-parse', 'HEAD'))
+
+
 def test_a_sensitive_change_still_needs_ack(p):
     c = p.c
     p.queue('a')
@@ -437,6 +508,20 @@ def test_hook_stall_without_claim_counts_from_paste_and_skips_generic_stale(p, c
     err = capsys.readouterr().err
     assert 'stalled' in err and 'pasted at' in err and 'stale running' not in err
     assert c.cli('hook', '--stale-hours', '1') == 0
+
+
+def test_hook_reports_a_run_once_even_after_its_claim_is_collected(p, capsys):
+    c = p.c
+    c.configure(codex_cloud={'env': 'env-demo', 'stall_after': '1h'})
+    old = '2026-01-01T00:00:00Z'
+    c.xq.append_many(c.repo, [dict(event='assign', id='a', executor='codex-cloud', brief=str(c.brief), ts=old,
+                                   pasted=True, pasted_at=old, branch=B3, queued=False)])
+    assert c.cli('hook') == 2
+    assert 'stalled' in capsys.readouterr().err
+    c.xq.append_many(c.repo, [dict(event='seen', id='a', cloud_claim='1' * 40, cloud_run_id='run-3',
+                                   cloud_claim_at='2026-01-01T01:00:00Z')])
+    assert c.cli('hook') == 0
+    assert 'stalled' not in capsys.readouterr().err
 
 
 def test_hook_does_not_report_a_fresh_pasted_run(p, capsys):

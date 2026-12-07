@@ -336,8 +336,20 @@ PASTED_OPTIONS_REFUSAL = ('assign --pasted takes no --{}: it records a Codex Clo
                           'nothing is submitted')
 
 
+def pasted_refusal(tid, previous):
+    """Why tid cannot be recorded as pasted, or None: only a recorded, queued codex-cloud task moves to running (a
+    mistyped id must not become a phantom running task). Checked before and again under the ledger lock."""
+    if not previous:
+        return ('{0} is not recorded; queue it first (xq.py assign --id {0} --executor codex-cloud --brief <b> records '
+                'it as queued), then record the paste'.format(tid))
+    if previous.get('executor') != CODEX_CLOUD or previous.get('status') != 'queued':
+        return ('{0} is {1} (executor {2}); --pasted records a queued codex-cloud task the user handed to Codex Cloud '
+                'by hand'.format(tid, previous.get('status'), previous.get('executor') or '-'))
+    return None
+
+
 def prepare_pasted_assign(root, a):
-    """assign --pasted --branch: the queued task (or a new id with --brief) the user handed to Codex Cloud by hand."""
+    """assign --pasted --branch: the queued codex-cloud task the user handed to Codex Cloud by hand."""
     for option in ('worktree', 'job', 'prompt', 'follows'):
         if getattr(a, option, None):
             fail(PASTED_OPTIONS_REFUSAL.format(option))
@@ -348,14 +360,14 @@ def prepare_pasted_assign(root, a):
         fail('--branch must name the {}... branch the pasted run pushes (e.g. {}cloud-batch-NN)'.format(
             PASTED_BRANCH_PREFIX, PASTED_BRANCH_PREFIX))
     previous = ledger.state(root).get(a.id)
-    if previous and not (previous.get('executor') == CODEX_CLOUD and previous.get('status') == 'queued'):
-        fail('{0} is {1} (executor {2}); --pasted records a queued codex-cloud task the user handed to Codex Cloud '
-             'by hand'.format(a.id, previous.get('status'), previous.get('executor') or '-'))
-    if previous and a.brief is None:
+    refusal = pasted_refusal(a.id, previous)
+    if refusal:
+        fail(refusal)
+    if a.brief is None:
         a.brief = previous.get('brief')
         a.note = previous.get('note') if a.note is None else a.note
     if a.brief is None:
-        fail('{} is not recorded; --pasted needs --brief for a new id (or record it with --queued first)'.format(a.id))
+        fail('{} was queued without a brief; pass --brief'.format(a.id))
     return dict(pasted=True, pasted_at=ledger.now(), branch=a.branch)
 
 
@@ -385,8 +397,9 @@ def stall_started(group):
 
 
 def report_stall_once(root, branch, group):
-    """True the first time this branch (and claim) is reported; a private stamp keeps later hooks quiet."""
-    key = branch + '\0' + (next((t['cloud_claim'] for t in group if t.get('cloud_claim')), None) or 'unclaimed')
+    """True the first time this run (branch and earliest paste) is reported, whether or not a claim was collected
+    since; a private stamp keeps later hooks quiet. A stamp that cannot be written warns and reports again (loud)."""
+    key = branch + '\0' + min((t.get('pasted_at') or '' for t in group), default='')
     name = 'stall-' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:16] + '.reported'
     path = root / CLOUD_REVIEW_DIR / name
     paths.safe_path(path)
@@ -400,7 +413,7 @@ def report_stall_once(root, branch, group):
 
 
 def pasted_stall_problems(root, tasks, settings):
-    """Hook: a pasted run with no Cloud-Done after codex_cloud.stall_after is reported once per branch and claim;
+    """Hook: a pasted run with no Cloud-Done after codex_cloud.stall_after is reported once per run;
     nothing is ever recorded as failed. Pasted tasks are exempt from the generic stale-running check."""
     pasted = [t for t in tasks if t.get('executor') == CODEX_CLOUD and t.get('status') == 'running' and
               t.get('pasted')]
@@ -506,13 +519,14 @@ class CodexCloudAdapter(ExecutorAdapter):
 
     @staticmethod
     def split_status_commits(root, extra):
-        ids = {tid for tid, task in ledger.state(root).items()
-               if task.get('executor') == CODEX_CLOUD and task.get('pasted')}
-        if not extra or not ids:
+        pasted = {tid: task for tid, task in ledger.state(root).items()
+                  if task.get('executor') == CODEX_CLOUD and task.get('pasted')}
+        if not extra or not pasted:
             return extra, []
+        ids, branches = set(pasted), {task['branch'] for task in pasted.values() if task.get('branch')}
         kept, status_commits = [], []
         for parent, commits in extra:
-            reviewed = [c for c in commits if not pasted_status_only(root, c[0], ids)]
+            reviewed = [c for c in commits if not pasted_status_only(root, c[0], ids, branches)]
             status_commits += [c for c in commits if c not in reviewed]
             if reviewed:
                 kept.append((parent, reviewed))
@@ -524,6 +538,10 @@ class CodexCloudAdapter(ExecutorAdapter):
 
     @staticmethod
     def check_assign_artifacts(root, a, previous):
+        if getattr(a, 'pasted', False):  # Again under the ledger lock: the task may have changed since prepare.
+            refusal = pasted_refusal(a.id, previous)
+            if refusal:
+                fail(refusal)
         refuse_resubmission(root, a.id)
         if not a.queued and not getattr(a, 'pasted', False):  # A pasted run already happened: record it.
             check_cloud_slot(root, a)

@@ -218,7 +218,9 @@ python3 "$xq" cloud-collect --branch codex/cloud-batch-NN
 
 `assign --pasted` needs `--branch` (a `codex/` branch) and refuses `--submit`, `--dry-run`, `--queued`, `--worktree`,
 `--job`, `--prompt`, `--follows` and `--read-only`. It moves a queued codex-cloud task to `running` with `pasted`,
-`pasted_at` and `branch`, reusing the queued task's brief (a new id needs `--brief`). It submits nothing and skips
+`pasted_at` and `branch`, reusing the queued task's brief unless `--brief` replaces it. An id that is not recorded,
+or a task of another executor or in another state, is refused (queue new work first with `assign` without
+`--submit`); the check runs again under the ledger lock. It submits nothing and skips
 the `limits.codex-cloud` slot check (the run already happened); the id stays reserved, so a later `--submit` with it
 is refused. `poll` prints the collect command instead of calling `codex cloud status`; `poll --wait`,
 `codex-cloud-collect` and `codex-cloud-apply` refuse pasted tasks.
@@ -238,21 +240,27 @@ branch changes, so reports merged from earlier batches are never read again. Wit
 collects nothing, records the claim (`cloud_claim`, `cloud_claim_at`, `cloud_run_id`) on the running tasks and
 prints `WAITING` (and `STALLED` past `codex_cloud.stall_after`). After `Cloud-Done` it records one finish per task
 with `head`, `base` (the Cloud-Base), `tests`, `report`, `report_sha256`, `branch` and `cloud_collected`
-(`status-file`). A task with no status file is collected from the newest commit whose subject starts with its id
-(`cloud_collected: commit-prefix`, no tests); with a claim and no such commit it is `MISSING`. Runs pushed before the
-claim protocol (no claim commit) are collected the same way at any time, with the fork point from the default branch
-as base; a task with neither stays running (`PENDING`). A status file of a queued (not pasted) task, an invalid
-report, a bad Cloud-Base or a shared done head is a `PROBLEM`, and then nothing is recorded (exit 1).
+(`status-file`). With a claim, every pasted task on the branch needs its status file: a missing one is `MISSING`
+(a problem), never a delivery. Runs pushed before the claim protocol (no claim commit) are collected at any time,
+with the fork point from the default branch as base: from status files when present, else from the newest commit
+whose subject starts with the task id (`cloud_collected: commit-prefix`, no tests); a task with neither stays running
+(`PENDING`), or is `MISSING` once a `Cloud-Done` is pushed. A status file that appears later for a task collected
+from its commit prefix prints `CHANGED <id>` (nothing recorded; review it before verifying). A status file of a
+queued (not pasted) task, an invalid report, a bad Cloud-Base or a shared done head is a `PROBLEM`, and then nothing
+is recorded (exit 1).
 
 `verify` and `merge` then work as for cloud tasks: the recorded head needs no `--head`, a descendant head replaces
 it, sibling reports cloud-collect recorded and batch files are not sensitive hits in later tasks' ranges, and
-commits after the verified head that change only those files (or empty `Cloud-*` commits) are listed as status
+commits after the verified head that change only those files (or empty commits whose `Cloud-Done`/`Cloud-Run`
+trailer names a pasted task's branch) are listed as status
 commits instead of refusing the merge. There is no declared-Files scope check, as for cloud.
 
 The Stop hook counts pasted tasks as running (not idle) and leaves them out of the generic stale check. When no
 `Cloud-Done` was collected `codex_cloud.stall_after` (default `4h`) after the recorded claim commit (or after the
-paste, when no claim was collected), it reports the branch once as stalled; a private stamp in
-`.agents/review/codex-cloud/` keeps later hooks quiet. It never records a failure: check the run in Codex web, then
+paste, when no claim was collected), it reports the run once as stalled (keyed on the branch and its earliest
+paste, so a claim collected later does not report it again); a private stamp in `.agents/review/codex-cloud/` keeps
+later hooks quiet, and a stamp that cannot be written warns and reports again. It never records a failure: check the
+run in Codex web, then
 collect or record `finish --status failed` yourself.
 
 ## Provisional parsers
