@@ -7,6 +7,13 @@
   brings a commit added after the review), a link to the 58-second video, its limits, and a no-account try-it script
   (`docs/examples/try-no-model.sh`) where you play the executor. The setup and reference sections are unchanged below.
 
+### Fixed
+- `runner.run(input=...)` and `runner.run_input` feed stdin from a temporary file instead of a pipe. On macOS
+  `select()` reports a pipe writable with less than `PIPE_BUF` free, so `communicate()` blocked in `os.write` while the
+  child blocked on a full stdout pipe; no timeout could end it. `gate-commit` hung 35 min in `git cat-file
+  --batch-check` with the ledger heads on stdin when merging a main branch into a lead branch.
+  Test: `tests/test_xq_runner_input.py` (4 MB through `cat`, and the timeout still applies).
+
 ## v3.13 — 3.13.0 — 2026-12-07
 
 Upgrade: reinstall the skill. A Claude Code sandbox that must start executors can exclude one command,

@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 
 from ..core import paths, util
 from ..core.capacity import parse_meminfo, parse_swapusage, parse_vm_stat
@@ -49,7 +50,9 @@ def run(argv, cwd=None, timeout=30, env=None, stdin_null=False, input=None):
     timeout keeps the partial output). stdin_null gives the process an empty stdin instead of xq's own; input passes text
     on stdin."""
     env = process_env(argv, env)
-    options = {'input': input} if input is not None else {'stdin': subprocess.DEVNULL} if stdin_null else {}
+    if input is not None:
+        return run_input(argv, input.encode('utf-8'), cwd=cwd, timeout=timeout, env=env)
+    options = {'stdin': subprocess.DEVNULL} if stdin_null else {}
     try:
         return subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', timeout=timeout, env=env, **options)
@@ -62,8 +65,14 @@ def run(argv, cwd=None, timeout=30, env=None, stdin_null=False, input=None):
 def run_input(argv, data, cwd=None, timeout=30, env=None):
     """run() with these exact bytes as stdin (no newline translation); output is decoded as UTF-8 text."""
     env = process_env(argv, env)
+    # stdin comes from a temporary file, not a pipe: on macOS select() reports a pipe writable with less than PIPE_BUF free,
+    # so communicate()'s atomic write blocks while the child blocks on a full stdout pipe -- a deadlock no timeout ends
+    # (xq gate-commit hung 35 min in git cat-file with ~100 KB of heads on stdin).
     try:
-        result = subprocess.run(argv, cwd=cwd, input=data, capture_output=True, timeout=timeout, env=env)
+        with tempfile.TemporaryFile() as stdin:
+            stdin.write(data)
+            stdin.seek(0)
+            result = subprocess.run(argv, cwd=cwd, stdin=stdin, capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as exc:
         return timed_out(argv, exc)
     except OSError as exc:
