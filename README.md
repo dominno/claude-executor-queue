@@ -1,14 +1,17 @@
 # executor-queue
 
-**Hand coding tasks from Claude Code to Codex, agy or a cloud session, and keep a written record of who delivered which
-commit and who reviewed it.** A review counts for one commit: when a new commit lands after the review, `xq merge`
-refuses to record the merge as reviewed.
+[![Tests](https://github.com/dominno/claude-executor-queue/actions/workflows/test.yml/badge.svg)](https://github.com/dominno/claude-executor-queue/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**executor-queue records which coding agent delivered a change and which exact commit was independently reviewed.**
+It works with Claude Code and Codex, agy or a cloud session. A review counts for one commit: when a new commit lands
+after it, `xq merge` refuses to record the merge as reviewed.
 
 [![A terminal in a toy repository. xq merge prints: merge 8dbbbca brings 1 commit from c772194 that is not part of verified head 5212ed7; review those commits, then verify again. A red label reads: refused, not recorded as reviewed. Click to watch the 58-second video.](docs/images/demo-refused.png)](https://youtu.be/-6PHFGerqA8)
 
 ▶ [Watch the 58-second real run on YouTube](https://youtu.be/-6PHFGerqA8) (Claude Code hands a task to Codex; xq refuses a merge that brings an unreviewed commit).
 
-[Try it without an account](#try-it-without-an-account) · [Install](#install) · [Connect Codex](#codex-code-changes-in-a-separate-worktree) · [How it works](#how-it-works) · [Docs](#documentation)
+[Try it without an account](#try-it-without-an-account) · [Install](#install) · [Docs](#documentation)
 
 ## What it does, in one real run
 
@@ -37,11 +40,13 @@ you name; cloud: the pushed branch).
 
 ## Try it without an account
 
-No Codex, no model call and no sign-in: you play the executor and commit by hand. In an empty folder, with Python 3.8+
-and Git 2.31+, after [installing the skill](#install):
+No Codex, no model call and no sign-in: you play the executor and commit by hand. You need Python 3.8+ and Git 2.31+;
+nothing is installed:
 
 ```sh
-XQ_SKILL=/path/to/.claude/skills/executor-queue sh /path/to/docs/examples/try-no-model.sh
+git clone https://github.com/dominno/claude-executor-queue
+mkdir xq-try && cd xq-try
+XQ_SKILL=../claude-executor-queue/.claude/skills/executor-queue sh ../claude-executor-queue/docs/examples/try-no-model.sh
 ```
 
 The [script](docs/examples/try-no-model.sh) creates a toy repository, records a task, commits a delivery,
@@ -52,7 +57,7 @@ verifies it, then adds a commit after the review and merges it. Expected last li
 xq: merge 2e1e84ff7160 brings 1 commit(s) from d96e5c8a0a5e that are not part of verified head 93090ae6c0a9: …
 ```
 
-(Your SHAs differ.) Delete the folder and its `-worktrees` sibling to remove everything it made.
+(Your SHAs differ.) Delete `xq-try`, `xq-try-worktrees` and the clone to remove everything it made.
 
 ## When to use it
 

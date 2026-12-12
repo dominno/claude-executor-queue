@@ -1,5 +1,6 @@
 #!/bin/sh
-# No-model demo of executor-queue: you play the executor. Run in an empty folder.
+# No-model demo of executor-queue: you play the executor. Run it in an empty folder:
+#   XQ_SKILL=../claude-executor-queue/.claude/skills/executor-queue sh ../claude-executor-queue/docs/examples/try-no-model.sh
 set -e
 XQ_SKILL=${XQ_SKILL:?set XQ_SKILL to the installed .../skills/executor-queue folder}
 git init -q -b main && git config user.name demo && git config user.email demo@example.invalid
