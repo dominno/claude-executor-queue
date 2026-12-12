@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+- README opens with what xq does, one real run (Claude Code hands a task to Codex; `xq merge` refuses a merge that
+  brings a commit added after the review), a link to the 58-second video, its limits, and a no-account try-it script
+  (`docs/examples/try-no-model.sh`) where you play the executor. The setup and reference sections are unchanged below.
+
 ## v3.13 — 3.13.0 — 2026-12-07
 
 Upgrade: reinstall the skill. A Claude Code sandbox that must start executors can exclude one command,
