@@ -1,16 +1,76 @@
 # executor-queue
 
-**executor-queue keeps a written, checkable record of coding work you hand off from Claude Code to another AI agent.**
-The agent can be Codex, Codex Cloud, the agy reviewer (Google Antigravity through agy-bridge) or Claude Code on the
-web. The `xq` helper records what was assigned, what came back and who checked it independently, so delegated work
-is not lost and is not merged unreviewed. xq never sends files, commits, pushes or merges. It starts an agent only
-when you ask it to: `xq.py launch` creates a Codex task's worktree, checks capacity, composes the prompt, starts Codex
-and records the task in one step (for agy it validates, queues, records and runs the review job), and `assign --executor codex-cloud --submit` submits the task it has just recorded
-with `codex cloud exec`. Every other agent you launch yourself.
+**Hand coding tasks from Claude Code to Codex, agy or a cloud session, and keep a written record of who delivered which
+commit and who reviewed it.** A review counts for one commit: when a new commit lands after the review, `xq merge`
+refuses to record the merge as reviewed.
 
-If your project's AGENTS.md or CLAUDE.md already defines its own task queue, the skill follows that queue instead.
+[![A terminal in a toy repository. xq merge prints: merge 8dbbbca brings 1 commit from c772194 that is not part of verified head 5212ed7; review those commits, then verify again. A red label reads: refused, not recorded as reviewed. Click to watch the 58-second video.](docs/images/demo-refused.png)](https://youtu.be/-6PHFGerqA8)
+
+▶ [Watch the 58-second real run on YouTube](https://youtu.be/-6PHFGerqA8) (Claude Code hands a task to Codex; xq refuses a merge that brings an unreviewed commit).
+
+[Try it without an account](#try-it-without-an-account) · [Install](#install) · [Connect Codex](#codex-code-changes-in-a-separate-worktree) · [How it works](#how-it-works) · [Docs](#documentation)
+
+## What it does, in one real run
+
+Claude Code (the lead) hands a brief to Codex, a separate reader verifies commit `5212ed7`, then one more commit lands:
+
+```text
+$ xq launch --id slug-punctuation --brief .agents/briefs/slug-punctuation.md
+launched slug-punctuation: codex job task-mxkxhm7u-dzejzc in ~/demo-worktrees/slug-punctuation
+$ xq poll --id slug-punctuation --wait
+slug-punctuation: done
+$ xq verify --id slug-punctuation --by lead --verdict pass --head 5212ed7 --evidence '4 tests OK; diff read'
+$ git -C ../demo-worktrees/slug-punctuation commit -am 'one more tweak after review'   # c772194
+$ git merge --no-ff codex/slug-punctuation                                             # 8dbbbca
+$ xq merge --id slug-punctuation --commit 8dbbbca
+xq: merge 8dbbbca1b96d brings 1 commit(s) from c7721942fcc5 that are not part of verified head 5212ed7038a3:
+c7721942fcc5 one more tweak after review; review those commits, then verify again
+```
+
+After the new commit is reviewed (`xq verify … --head c772194`), the same `xq merge` exits 0 and `xq status` shows
+`verified_head: c772194…` and `replaced_head: 5212ed7…`.
+
+**What it is not.** xq records and refuses ledger entries; it does not stop `git merge`, replace branch protection or
+CI, or judge code quality. The optional `gate-commit` pre-commit hook can stop an unverified merge commit locally.
+xq never sends files itself; an executor you launch sees what you give it (Codex: its worktree; agy: the files
+you name; cloud: the pushed branch).
+
+## Try it without an account
+
+No Codex, no model call and no sign-in: you play the executor and commit by hand. In an empty folder, with Python 3.8+
+and Git 2.31+, after [installing the skill](#install):
+
+```sh
+XQ_SKILL=/path/to/.claude/skills/executor-queue sh /path/to/docs/examples/try-no-model.sh
+```
+
+The [script](docs/examples/try-no-model.sh) creates a toy repository, records a task, commits a delivery,
+verifies it, then adds a commit after the review and merges it. Expected last lines:
+
+```text
+--- xq merge (expected: refused) ---
+xq: merge 2e1e84ff7160 brings 1 commit(s) from d96e5c8a0a5e that are not part of verified head 93090ae6c0a9: …
+```
+
+(Your SHAs differ.) Delete the folder and its `-worktrees` sibling to remove everything it made.
+
+## When to use it
+
+- You let Codex, agy or a Claude Code web session change or review code, and you or Claude Code check the result
+  before it is merged.
+- You run several agents at once and want one ledger of what is running, done, verified and merged, shared by all Git
+  worktrees.
+- Not for: a single agent working in your own checkout, or enforcing review on a server (use branch protection).
+
+## How it works
 
 ![You invoke the executor-queue skill in Claude Code or Codex. xq records the work, starts an executor only on an explicit xq.py launch (Codex) or codex-cloud --submit, and keeps an append-only ledger shared by Git worktrees, configured in .agents/config.json.](docs/images/architecture.svg)
+
+xq keeps an append-only JSONL ledger (`.agents/ledger.jsonl`). It starts an agent only when you ask: `xq.py launch`
+creates a Codex task's worktree, checks capacity, composes the prompt, starts Codex and records the task in one step
+(for agy it validates, queues, records and runs the review job), and `assign --executor codex-cloud --submit` submits
+the task it has just recorded with `codex cloud exec`. Every other agent you launch yourself. If your project's
+AGENTS.md or CLAUDE.md already defines its own task queue, the skill follows that queue instead.
 
 ## Words used here
 
