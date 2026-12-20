@@ -9,6 +9,7 @@ from ...core.config import config
 from ...core.state import valid_id
 from ...core.util import fail
 from ...core.worktree import task_worktree_target
+from ...adapters.agy_implement import implement_dry_run, implement_start, shown_command
 from ...port.adapter import ADAPTERS
 from .setup import (assign_brief, assign_lint, check_assign_id, check_verified_before_reassign, composed_prompt_path,
                     worktree_argument, preflight_check, record_assign, write_composed_prompt)
@@ -84,6 +85,8 @@ def cmd_launch(a):
     brief = launch_checks(root, a)
     if ADAPTERS[a.executor].worktree_delivery:
         return launch_in_worktree(root, a, brief)
+    if getattr(a, 'implement', False):
+        return launch_implement_job(root, a, brief)
     return launch_queued_job(root, a, brief)
 
 
@@ -95,8 +98,12 @@ def launch_queued_job(root, a, brief):
         fail('--worktree, --context, --out, --effort, --model, --base and --full apply only to an executor with a '
              'worktree (codex); an agy model or timeout goes in the job file')
     adapter.stage_launch(root, a, dry_run=True)  # validate the job (and show what it sends) before anything else
+    model = getattr(a, 'job_model', None)
+    refusals = [] if a.dry_run else adapter.preflight_refusals(root, model)
+    if refusals:  # a model the executor does not list fails every job: refuse before the job is queued
+        fail('launch refused: {}; nothing was recorded or added'.format('; '.join(refusals)))
     if a.dry_run:
-        preflight_check(root, a.executor, prune=False)
+        preflight_check(root, a.executor, prune=False, model=model)
         adapter.launch(root, a, None, None, dry_run=True)
         print('dry run: nothing added, started or recorded')
         return 0
@@ -106,7 +113,7 @@ def launch_queued_job(root, a, brief):
         record_assign(recorded_assign(a, brief, None, None, None, queued=True))
     if not watcher:
         adapter.stage_launch(root, a)
-    if preflight_check(root, a.executor):
+    if preflight_check(root, a.executor, model=model):
         fail('launch refused by preflight; {} stays queued: rerun launch later'.format(a.id))
     code = record_assign(recorded_assign(a, brief, None, None, None))
     if watcher:
@@ -117,8 +124,39 @@ def launch_queued_job(root, a, brief):
     return code
 
 
+def launch_implement_job(root, a, brief):
+    """agy --implement: bridge dry run, preflight (load, slots, model), start the implementation job, then assign
+    with its job id (nothing is recorded before the job exists, so a refusal leaves no trace to clean up)."""
+    if a.job_file or a.no_run or a.context or a.out or a.effort or a.base or a.full:
+        fail('--job-file, --no-run, --context, --out, --effort, --base and --full do not apply to launch --implement '
+             '(the brief is the task; its Acceptance Files: are the inputs and scope)')
+    worktree = worktree_argument(a.worktree) if a.worktree else None
+    source = worktree or root
+    command = implement_dry_run(root, a, brief, source)
+    if preflight_check(root, a.executor, prune=not a.dry_run, model=a.model):
+        fail('launch refused by preflight; nothing was started or recorded')
+    if a.dry_run:
+        print('would run: ' + shown_command([part for part in command if part != '--dry-run']))
+        print('dry run: nothing started or recorded')
+        return 0
+    ADAPTERS[a.executor].check_assign_artifacts(root, a, ledger.state(root).get(a.id, {}))
+    job = implement_start(root, a, brief, source)
+    record = recorded_assign(a, brief, worktree, None, None)
+    record.implement_job = job
+    try:
+        code = record_assign(record)
+    except SystemExit as exc:
+        raise SystemExit('{}; agy implement job {} is running but not recorded: cancel it (agy-bridge jobs cancel {}) '
+                         'before a relaunch'.format(exc, job, job)) from None
+    print('launched {}: agy implement job {}{}; next: xq.py poll --id {} --wait'.format(
+        a.id, job, ' (snapshot of {})'.format(worktree) if worktree else '', a.id))
+    return code
+
+
 def launch_in_worktree(root, a, brief):
     """Codex: worktree, preflight, composed prompt, start, assign."""
+    if getattr(a, 'implement', False):
+        fail('--implement applies only to --executor agy')
     if a.job_file or a.no_run:
         fail('--job-file and --no-run apply only to an executor without a worktree (agy)')
     a.effort = a.effort or 'medium'

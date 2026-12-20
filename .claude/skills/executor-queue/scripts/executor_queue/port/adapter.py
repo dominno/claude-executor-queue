@@ -91,6 +91,8 @@ class ExecutorAdapter:
       check_merge_head(root, task, head)                refuse a merge whose verified head is not the delivery
       split_status_commits(root, extra)                 (commits to review, status-only commits) beyond head
       doctor_checks(root, a, check, settings)           doctor lines for --need <name>
+      preflight_refusals(root, model)                   executor-specific preflight refusals (agy: the configured or
+                                                        given model must be listed by the executor)
       pre_close_import(root, tid)                       import a finish close depends on (inside close's lock)
       close_guard(root, a, reason)                      refuse or warn before close
     """
@@ -235,6 +237,10 @@ class ExecutorAdapter:
     @staticmethod
     def doctor_checks(root, a, check, settings):
         pass
+
+    @staticmethod
+    def preflight_refusals(root, model=None):
+        return []
 
     @staticmethod
     def pre_close_import(root, tid):

@@ -240,7 +240,8 @@ def apply_observation(task, observation):
 # A finish starts a fresh delivery: it clears the previous verdict, merge and delivery evidence.
 FINISH_CLEARS = ('force_reason', 'verdict', 'by', 'evidence', 'merged', 'commit', 'verified_head', 'report', 'report_sha256',
                  'verified_at', 'merged_at', 'delegate_exit', 'result', 'head', 'delivery_base', 'tests',
-                 'observation', 'replaced_head', 'not_sent', 'refusal', 'ran_before_promote')
+                 'observation', 'replaced_head', 'not_sent', 'refusal', 'ran_before_promote',
+                 'agy_phase', 'patch_sha256', 'check_exit')
 
 
 def replay_events(rows):

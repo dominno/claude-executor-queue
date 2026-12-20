@@ -46,10 +46,13 @@ def pending_matches(root, a, path):
 def job_file(root, a):
     """The --job-file path; its "name" must equal the task id (agy-bridge files results under the name)."""
     if not a.job_file:
-        fail('launch --executor agy needs --job-file <job.json> (name = the task id, task, files)')
+        fail('launch --executor agy needs --job-file <job.json> (name = the task id, task, files), or '
+             '--implement for an implementation job from the brief')
     path = Path(a.job_file)
     path = path if path.is_absolute() else root / path
-    name = read_job(path).get('name')
+    job = read_job(path)
+    name = job.get('name')
+    a.job_model = job.get('model') if isinstance(job.get('model'), str) else None  # for the model preflight
     if name != a.id:
         fail('job file {} has name {!r}; it must equal the task id {}'.format(
             path, display_name(str(name))[:120], a.id))

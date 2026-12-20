@@ -107,6 +107,7 @@ def add_setup_commands(command, task_id):
     s.add_argument('--executor', choices=tuple(LOCAL_EXECUTOR_LIMITS), required=True, help='executor about to be launched')
     s.add_argument('--worktree', help='absolute worktree about to be launched (Codex): also check its base is not '
                                       'behind the default branch (config stale_base)')
+    s.add_argument('--model', help='agy: model to check (default: config agy.model); refused unless `agy models` lists it')
     add_launch_command(command, task_id)
     s = command('init', 'create .agents/ and exclude private ledger state', cmd_init)
     s.add_argument('--local', action='store_true', help='also exclude briefs/status (disables cloud handoff)')
@@ -179,6 +180,9 @@ def add_launch_command(command, task_id):
                    'bypass an enforced brief_lint or stale_base refusal (recorded in the ledger)')
     s.add_argument('--job-file', help='agy: the agy-bridge job JSON (name = the task id, task, files; optional '
                    'timeout, e.g. "15m")')
+    s.add_argument('--implement', action='store_true', help='agy: start an agy-bridge implementation job from the '
+                   'brief (Acceptance Files: become --file/--glob inputs and --write-dir scope; the brief is the task) '
+                   'instead of a queue --job-file; --worktree is the folder it snapshots (default: the primary checkout)')
     s.add_argument('--no-run', action='store_true', help='agy: add the job and promote the task, but start no queue '
                    'run (run it yourself or let a watcher send it)')
     s.add_argument('--dry-run', action='store_true', help='run the checks and print the plan and exact commands '

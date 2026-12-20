@@ -12,8 +12,9 @@ from ..port import discovery, runner
 from ..port.adapter import ExecutorAdapter
 from ..port.discovery import binary_source, shell_assignment
 from ..port.runner import PROCESS_NAMES
-from . import agy_sync
+from . import agy_implement, agy_sync
 from .agy_launch import agy_run, agy_stage
+from .agy_models import agy_model_refusals
 from .agy_sync import agy_runner_active, AGY_STATE_DIR, import_agy_refusal
 
 
@@ -206,13 +207,27 @@ class AgyAdapter(ExecutorAdapter):
         return False
 
     @staticmethod
+    def assign_event_fields(root, a):
+        # launch --implement: the bridge implementation job id (a.worktree may be absent, so not assign --job).
+        job = getattr(a, 'implement_job', None)
+        return dict(job=job, implement=True) if job else {}
+
+    @staticmethod
     def poll(root, task, stamp, *, quiet=False, notes=None):
         # Waiting re-polls: record agy observations only when they change.
-        return agy_sync.sync_agy(root, task_id=task['id'], notes=notes, **({'changes_only': True} if quiet else {}))
+        changes = {'changes_only': True} if quiet else {}
+        if agy_implement.implement_task(task):
+            return agy_implement.sync_implement(root, task_id=task['id'], **changes)
+        return agy_sync.sync_agy(root, task_id=task['id'], notes=notes, **changes)
 
     @staticmethod
     def poll_all(root, explicit):
-        return agy_sync.sync_agy(root, observe_incomplete=True) if explicit else agy_sync.sync_agy(root)
+        queued = agy_sync.sync_agy(root, observe_incomplete=True) if explicit else agy_sync.sync_agy(root)
+        return max(queued, agy_implement.sync_implement(root, observe_incomplete=explicit))
+
+    @staticmethod
+    def preflight_refusals(root, model=None):
+        return agy_model_refusals(root, model)
 
     @staticmethod
     def doctor_checks(root, a, check, settings):

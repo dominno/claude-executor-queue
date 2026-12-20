@@ -412,6 +412,8 @@ def sync_agy(root, *, task_id=None, delegate_exit=None, out=None, observe_incomp
             continue
         if t.get('closed') and t.get('status') != 'running':
             continue
+        if t.get('implement') is True:
+            continue  # an implementation job: agy_implement.sync_implement reads jobs show
         row, failed = agy_sync_task(root, tid, t, observe, runner_active, notes)
         problem = problem or failed
         if row is not None:

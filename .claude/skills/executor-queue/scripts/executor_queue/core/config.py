@@ -70,6 +70,7 @@ def config(root):
         check_prune_config(data)
         check_worktree_config(data)
         check_codex_cloud_config(data)
+        check_agy_config(data)
         if any(key in data and data[key] not in modes for key, modes in CHECK_MODES.items()):
             raise ValueError()
         return data
@@ -92,7 +93,9 @@ def config(root):
              'codex_cloud: {{"env": "<environment id or name>", "attempts": 1-4, "branch": "<branch>", '
              '"max_file_bytes": positive integer, "stall_after": duration such as 4h, "smoke": '
              'commands/required_env/forbidden_env_patterns/'
-             'reachable_urls/blocked_urls lists of strings (URLs: https only, no credentials)}})'.format(
+             'reachable_urls/blocked_urls lists of strings (URLs: https only, no credentials)}}; '
+             'agy: {{"model": "<agy model name>", "models": [offline allow-list of model names], "profile": '
+             '"<absolute agy home for implement jobs>"}})'.format(
                  '/'.join(SLOT_LIMITS), IMPORT_MAP_SHAPE))
 
 
@@ -110,6 +113,27 @@ def check_worktree_config(data):
         raise ValueError()
     if value.get('sparse_base') is not None and (not nonempty_strings(value['sparse_base']) or
                                                any(not repo_relative(path) for path in value['sparse_base'])):
+        raise ValueError()
+
+
+# agy model names as agy-bridge accepts them (config.validate_model).
+AGY_MODEL_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$')
+AGY_KEYS = ('model', 'models', 'profile')
+
+
+def check_agy_config(data):
+    """Raise ValueError for an invalid agy object: model (the implement/preflight model), models (an allow-list used
+    when `agy models` cannot run) and profile (absolute agy home passed to implement jobs)."""
+    value = data.get('agy', {})
+    if not isinstance(value, dict) or set(value) - set(AGY_KEYS):
+        raise ValueError()
+    if 'model' in value and not (isinstance(value['model'], str) and AGY_MODEL_RE.fullmatch(value['model'])):
+        raise ValueError()
+    if 'models' in value and not (isinstance(value['models'], list) and value['models'] and
+                                  all(isinstance(x, str) and AGY_MODEL_RE.fullmatch(x) for x in value['models'])):
+        raise ValueError()
+    if 'profile' in value and not (isinstance(value['profile'], str) and value['profile'].isprintable() and
+                                   os.path.isabs(value['profile'])):
         raise ValueError()
 
 

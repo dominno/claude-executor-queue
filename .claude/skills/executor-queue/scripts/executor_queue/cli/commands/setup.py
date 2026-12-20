@@ -60,9 +60,9 @@ def preflight_worktree(root, executor, value):
     return []
 
 
-def preflight_check(root, executor, worktree=None, prune=True):
+def preflight_check(root, executor, worktree=None, prune=True, model=None):
     """Print the preflight lines and return the refusal reasons (empty: OK). prune=False never runs the
-    pressure prune (launch --dry-run changes nothing)."""
+    pressure prune (launch --dry-run changes nothing); model: the model about to be used (agy: else agy.model)."""
     data = config(root)
     if prune and data.get('prune', {}).get('auto_on_pressure', False):
         try:
@@ -75,6 +75,7 @@ def preflight_check(root, executor, worktree=None, prune=True):
     for detail in details:
         print(detail)
     refused = reasons[executor] + (preflight_worktree(root, executor, worktree) if worktree else [])
+    refused += ADAPTERS[executor].preflight_refusals(root, model)
     note = ADAPTERS[executor].runner_note(root)
     if note:
         print(note)
@@ -84,7 +85,7 @@ def preflight_check(root, executor, worktree=None, prune=True):
 
 
 def cmd_preflight(a):
-    return 1 if preflight_check(ledger.repo_root(), a.executor, a.worktree) else 0
+    return 1 if preflight_check(ledger.repo_root(), a.executor, a.worktree, model=getattr(a, 'model', None)) else 0
 
 
 @ledger_mutation
