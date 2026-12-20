@@ -255,6 +255,23 @@ python3 "$xq" verify --id review-parser --by <your-name> --verdict pass --eviden
 `VERIFIED` next to a citation means the quoted text exists in your file, not that the claim is correct. Batches of
 reviews, queued jobs and worktree reviews are in [agy review recipes](.claude/skills/executor-queue/references/agy.md).
 
+### agy implementation jobs
+
+agy-bridge can also edit an isolated snapshot and hand back a patch. `launch --implement` starts one from an
+ordinary brief: the final `## Acceptance` `Files:` line becomes the files it sends (`--file`, `--glob`) and the folders
+it may write (`--write-dir`), the brief text is the task, and the job id is recorded on the task. `poll` reads the
+job's phase and records the finish without a manual step.
+
+```sh
+python3 "$xq" launch --executor agy --implement --id add-parser-test --brief .agents/briefs/add-parser-test.md --dry-run
+python3 "$xq" launch --executor agy --implement --id add-parser-test --brief .agents/briefs/add-parser-test.md
+python3 "$xq" poll --id add-parser-test --wait     # ready/verified: done; checks_failed/no_changes/timed_out: failed
+"$AGYB" jobs patch <job> --raw                     # review it, then jobs apply <job> --sha256 <hash> in a worktree
+```
+
+Preflight also checks the agy model (config `agy.model`, `--model` or a job's `model`) against `agy models`, so a
+removed model is refused before anything is sent. Details: [implementation jobs](.claude/skills/executor-queue/references/agy.md#implementation-jobs).
+
 ## Choose an executor
 
 ![Codex works in a Git worktree from a task brief, optionally with context files added by compose. agy-bridge reviews approved files. Claude Code on the web works from a pushed brief. Refresh the xq ledger explicitly with poll, agy-sync or cloud-collect.](docs/images/executor-paths.svg)
@@ -262,7 +279,7 @@ reviews, queued jobs and worktree reviews are in [agy review recipes](.claude/sk
 | If you need | Executor | Before you start ([how to connect](#connect-your-executors)) |
 | --- | --- | --- |
 | A code change in a separate Git worktree | [Codex](.claude/skills/executor-queue/references/codex.md) | Node.js, an authenticated Codex CLI and the Claude Code Codex plugin. |
-| A review of specific files | [agy-bridge](.claude/skills/executor-queue/references/agy.md) | macOS or Linux, Python 3.9+, an authenticated Google Antigravity CLI and [agy-bridge](https://github.com/dominno/claude-agy-bridge) (installed as a skill or plugin) with queue and verdict support. |
+| A review of specific files, or a patch from an isolated snapshot | [agy-bridge](.claude/skills/executor-queue/references/agy.md) | macOS or Linux, Python 3.9+, an authenticated Google Antigravity CLI and [agy-bridge](https://github.com/dominno/claude-agy-bridge) (installed as a skill or plugin) with queue and verdict support. |
 | A task in a remote Claude Code session | [Claude Code on the web](.claude/skills/executor-queue/references/cloud.md) | A connected repository, a reviewed brief pushed to the approved branch, and the required build tools in the remote environment. |
 | A code change made remotely by Codex, returned as a diff | [Codex Cloud](.claude/skills/executor-queue/references/codex-cloud.md) | An authenticated Codex CLI, a GitHub-connected repository with a Codex Cloud environment (no secrets), and the brief pushed to its branch. |
 
@@ -288,7 +305,7 @@ All commands are `python3 "$xq" <command>`. Use `--help` on any of them for ever
 | Set up | `init` (create `.agents/`, exclude private state) · `doctor` (check tools and auth) · `import` (add an existing JSONL ledger as read-only history) |
 | Plan | `brief-lint` (check a brief's shape) · `compose` (prepend `context_files` to a brief) · `preflight` (check capacity before a launch) |
 | Record | `assign` (a launched or `--queued` task; `--submit` submits a codex-cloud task, `--dry-run` previews it) · `finish` (the actual result) · `cloud-envelope` (record a web batch and print its `/goal` message) |
-| Refresh | `poll` (Codex jobs, agy artifacts; codex-cloud only with `--id`/`--executor`; `--wait` blocks) · `agy-sync` (agy delegate results) · `cloud-collect` (web session reports) · `codex-cloud-collect` (save a Codex Cloud diff with its sha256) |
+| Refresh | `poll` (Codex jobs, agy artifacts and implementation jobs; codex-cloud only with `--id`/`--executor`; `--wait` blocks) · `agy-sync` (agy delegate results) · `cloud-collect` (web session reports) · `codex-cloud-collect` (save a Codex Cloud diff with its sha256) |
 | Apply | `codex-cloud-apply` (`git apply -3` of a collected diff in a worktree at the recorded base; never commits) |
 | Review | `status` (read the ledger; `--open`, `--json`) · `verify` (record a verdict) · `merge` (record an integration done in Git) |
 | Maintain | `prune` (receipt and dry run; `--execute` removes safe idle worktrees) · `ack` (silence a long healthy job) · `pause` (pause hook checks for an executor) · `close` (retire an entry) · `hook` (Stop hook) |

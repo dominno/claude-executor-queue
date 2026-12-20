@@ -156,3 +156,65 @@ own `queue/done|failed/<id>.job` and `results/<id>.md` exist), promotion imports
 missing feature breaks.
 Ignore `.agy-bridge/` and scan for accidentally tracked results before every push.
 
+
+## Implementation jobs
+
+agy-bridge `implement` edits an isolated snapshot of the files you send and saves a patch you review; nothing reaches
+your checkout until you apply it. `launch --implement` starts such a job from an ordinary brief and records it:
+
+```sh
+xq.py launch --executor agy --implement --id add-parser-test --brief .agents/briefs/add-parser-test.md --dry-run
+xq.py launch --executor agy --implement --id add-parser-test --brief .agents/briefs/add-parser-test.md \
+  [--worktree "$wt"] [--model <name>]
+xq.py poll --id add-parser-test --wait
+```
+
+The brief is the job's task text (at most 20,000 characters, the bridge's limit). Its final `## Acceptance` `Files:`
+line (the field `brief-lint` already checks) becomes the inputs and the write scope:
+
+| `Files:` item | Sent as | Write scope |
+| --- | --- | --- |
+| an existing file, `src/parser.py` | `--file src/parser.py` | only sent files may change, unless another item adds a write dir |
+| a glob, `src/**/*.py` | `--glob src/**/*.py` | `--write-dir src` (the folders before the first wildcard) |
+| an existing directory, `src/lib` | `--glob src/lib/**` | `--write-dir src/lib` |
+| a path that does not exist yet, `tests/test_parser.py` | nothing | `--write-dir tests` |
+
+Once any write dir exists, the sent files' folders become write dirs too (otherwise they could not change); nested
+folders collapse to the outer one. A glob without a folder (`*.py`), an absolute path or `..` is refused; a new
+root-level file widens the scope to `.` with a WARN. `Files: none` is refused: an implementation needs a scope.
+
+Launch order: the bridge's `implement --dry-run` (prints the manifest and refuses what the bridge refuses), preflight
+(load, disk, slots and the model check below), `implement` (prints the job id), then the assign event with
+`job: <id>` and `implement: true`. A refusal at any step starts and records nothing. An unreadable start answer is
+reported as an uncertain launch: list `"$AGYB" jobs list -C <folder>` before retrying. `--worktree` is the folder the
+job snapshots (default: the primary checkout) and is recorded on the task. Config `agy.model` and `agy.profile` are
+passed as `--model` and `--profile`; `--model` overrides `agy.model`. `--job-file`, `--no-run`, `--context`, `--out`,
+`--effort`, `--base` and `--full` do not apply.
+
+`poll` (`--id`, `--executor agy` or plain) reads `"$AGYB" jobs show <job>` and records the finish itself:
+
+| `jobs show` phase | xq |
+| --- | --- |
+| `prepared`, `queued`, `running`, `checking`, `cancel_requested` | stays running (observation `running`) |
+| `ready`, `verified`, `applying`, `applied` | `finish --status done`, with `agy_phase`, `patch_sha256` and `check_exit` |
+| `checks_failed`, `no_changes`, `timed_out`, `failed`, `quota`, `auth_required`, `canceled` | `finish --status failed`, with the bridge's detail (redacted, 2,000 characters) |
+| `interrupted` | stays running (observation `unknown`): resume with `jobs resume <job>`, or cancel and close |
+
+A `done` finish is a patch to review, not a verified change: read `"$AGYB" jobs patch <job> --raw`, compare its
+sha256 with the recorded `patch_sha256`, apply it with `"$AGYB" jobs apply <job> --sha256 <hash>` in a worktree, run
+the brief's `Checks:` yourself, commit, then `xq.py verify --id <id> --head <commit>`. A summary that says `WARN check
+inputs changed by the agent` means the bridge's own check is not trustworthy until those files are reviewed.
+
+### Model preflight
+
+agy removes models between versions, and a job naming a removed model fails at once. `preflight --executor agy`
+checks the model a job will use: `--model`, a queue job file's `model`, or config `agy.model`. It runs `agy models`
+(the agy CLI, in an empty temporary folder; agy-bridge has no listing of its own) and refuses a name that is not
+listed. If `agy models` cannot run, it uses config `agy.models` as an allow-list; with neither, a configured model is
+refused. Without any configured model nothing is checked (agy's default model). `launch` runs this check before a
+queue job is added and before an implementation job starts. Example config:
+
+```json
+{"agy": {"model": "example-model-high", "models": ["example-model-high", "example-model-low"],
+         "profile": "/absolute/path/to/agy-profile"}}
+```

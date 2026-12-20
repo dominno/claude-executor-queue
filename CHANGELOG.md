@@ -7,6 +7,17 @@
   brings a commit added after the review), a link to the 58-second video, its limits, and a no-account try-it script
   (`docs/examples/try-no-model.sh`) where you play the executor. The setup and reference sections are unchanged below.
 
+### Added
+- `launch --executor agy --implement`: starts an agy-bridge implementation job from a brief. The final
+  `## Acceptance` `Files:` items become `--file`/`--glob` inputs and `--write-dir` scope; the bridge dry run and
+  preflight run first; the job id is recorded on the assign event (`job`, `implement: true`).
+- `poll` imports implementation jobs from `agy-bridge jobs show`: ready/verified/applying/applied finish done,
+  checks_failed/no_changes/timed_out/failed/quota/auth_required/canceled finish failed, interrupted stays open.
+- agy model preflight: `preflight --executor agy [--model M]` (and `launch`) refuses a model that `agy models` does not
+  list, with config `agy.models` as the allow-list when agy cannot list them. New config object `agy`
+  (`model`, `models`, `profile`). A queue job's `model` is checked before `queue add`.
+  Tests: `tests/test_xq_agy_implement.py` (stubbed bridge and agy).
+
 ### Fixed
 - `runner.run(input=...)` and `runner.run_input` feed stdin from a temporary file instead of a pipe. On macOS
   `select()` reports a pipe writable with less than `PIPE_BUF` free, so `communicate()` blocked in `os.write` while the
