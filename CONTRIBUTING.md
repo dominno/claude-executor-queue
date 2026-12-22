@@ -19,13 +19,16 @@ at 125 lines or fewer and links only inside the skill directory.
   config (`config.py`), brief lint and compose (`brief.py`), review ranges, sensitive paths and the scope and
   stale-base checks (`review.py`), imported history (`importer.py`), capacity (`capacity.py`) and repository queries
   (`repo.py`). It names no executor, starts no process and imports no outer layer.
-- **PORT** (`executor_queue/port/`) holds the process runner (`runner.py`: `run`/`git`), plugin discovery
+- **PORT** (`executor_queue/port/`) holds the process runner (`runner.py`: `run`/`git`, `run_lines` for output
+  read as it arrives, `run_pty` for a command that insists on a terminal), plugin discovery
   (`discovery.py`) and the `ExecutorAdapter` interface with the `ADAPTERS` registry (`adapter.py`). It imports CORE
   only.
 - **ADAPTERS** (`executor_queue/adapters/`) holds `CodexAdapter` (`codex.py`, with `codex_worktree.py` and
   `codex_poll.py`), `AgyAdapter` (`agy.py`, with `agy_sync.py`), `CloudAdapter` (`cloud.py`, with
-  `cloud_report.py` and `cloud_collect.py`) and `CodexCloudAdapter` (`codex_cloud.py`, with `codex_cloud_parse.py`
-  for the provisional output parsers and `codex_cloud_diff.py` for collect and apply); `adapters/__init__.py`
+  `cloud_report.py`, `cloud_collect.py` and `cloud_submit.py` for `claude --cloud`) and `CodexCloudAdapter`
+  (`codex_cloud.py`, with `codex_cloud_session.py` for submit and poll, `codex_cloud_parse.py` for the JSONL parsers,
+  `codex_cloud_diff.py` for collect and apply, and `codex_cloud_batch.py` for pasted runs); `private_output.py` saves
+  raw command output for both clouds; `adapters/__init__.py`
   registers them in `ADAPTERS`. Adding an executor
   means subclassing `ExecutorAdapter`, registering it there and adding its name to `EXECUTORS`.
 - **CLI** (`executor_queue/cli/`) holds the argparse parser (`parser.py`), the entry point (`main.py`) and the

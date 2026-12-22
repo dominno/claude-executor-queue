@@ -9,7 +9,7 @@ your available Python 3.8+ command. In PowerShell, call the helper directly with
 ## Setup
 
 Run `xq.py doctor --need codex,agy,cloud`, selecting only the executors needed. Missing unused tools are SKIP.
-Codex Cloud tasks (`codex cloud exec`, no local worktree until you apply the diff) are the separate executor
+Codex Cloud tasks (`codex exec --cloud`, no local worktree until you apply the diff) are the separate executor
 `codex-cloud`: see [Codex Cloud tasks](codex-cloud.md).
 Git >= 2.31 is required by the primary-checkout recipe (`--path-format`); doctor reports the version and warns below 2.31.
 It checks HEAD, the default branch, Node/auth, plugin capabilities, ignores and (for cloud only) origin.
@@ -363,7 +363,8 @@ companion will use and warns when `CLAUDE_PLUGIN_DATA` is unset.
 ## Launch preflight
 
 xq never launches agy. It starts Codex only through an explicit `xq.py launch`, which runs this preflight itself,
-and submits a Codex Cloud task only with `assign --executor codex-cloud --submit` (see [Codex Cloud tasks](codex-cloud.md)).
+and submits a Codex Cloud task only with `assign --executor codex-cloud --submit` (see [Codex Cloud tasks](codex-cloud.md))
+and a Claude Code web session only with `cloud-envelope --submit` (see [Cloud](cloud.md#start-the-session-from-xq)).
 For every other launch the lead must run `xq.py preflight --executor codex|agy` immediately before it, and wait/reconcile when it exits nonzero. Run it before
 agy `queue run` or `delegate` too. For agy, run preflight before recording a running
 assignment; otherwise that assignment itself uses a slot. Queued assignments use no slot.
@@ -396,7 +397,7 @@ for executable names and command lines. The name comes from the basename of argv
 back to `ucomm` (macOS `comm` can be a truncated path such as `/Users/me/.`).
 Matching uses exact executable/script names:
 `codex[.exe]` and `agy[.exe]` (excluding known auth/help/status commands and the shared
-`codex app-server` broker, and `codex cloud ...`, which runs remotely and never takes a local slot), Node running `codex.js`, `codex-companion.mjs task|task-worker`
+`codex app-server` broker, and `codex exec --cloud`, `codex exec resume --cloud` and the old `codex cloud ...`, which run remotely and never take a local slot), Node running `codex.js`, `codex-companion.mjs task|task-worker`
 or the npm `codex` shim (same exclusions), and Python/py running `agy-bridge[.py] delegate`
 or `queue run`. Shells, substring matches, bridge queue-add/status and companion status
 are excluded. Wrappers and their live children can both count, deliberately erring on

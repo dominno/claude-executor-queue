@@ -7,7 +7,25 @@
   brings a commit added after the review), a link to the 58-second video, its limits, and a no-account try-it script
   (`docs/examples/try-no-model.sh`) where you play the executor. The setup and reference sections are unchanged below.
 
+### Changed
+- `codex-cloud` uses `codex exec --cloud` (codex 0.175 or later, which removed `codex cloud` and `codex apply`).
+  `assign --submit` records the thread id as soon as it is printed and detaches; the task delivers on the branch
+  `codex/xq-<id>`; `poll` asks the thread for its `XQ-RESULT` line and records done only when origin has the reported
+  head; `codex-cloud-collect` takes `git diff --binary` of that branch from the recorded base into the unchanged
+  inspection, sha256 and apply path. `doctor` checks the CLI version and `--cloud` locally and probes nothing.
+- `codex_cloud.env` is optional (Codex infers the environment from origin). A value that is not an `asenvcfg_` id warns
+  and is not passed. `codex_cloud.attempts` above 1 and a `codex_cloud.branch` other than origin's default branch are
+  refused at submission.
+- Upgrade: tasks submitted through `codex cloud exec` cannot be polled or collected any more; check them in Codex web
+  and record `finish` yourself.
+
+### Removed
+- `codex-cloud-collect --attempt` (`codex exec --cloud` has no best-of-N).
+
 ### Added
+- `cloud-envelope --submit --go "<the user's exact words>"` starts the Claude Code web session with `claude --cloud`
+  under a pseudo-terminal, from the main checkout level with origin, and records the session id and URL (`status` shows
+  `session_url`). `--dry-run` prints the prompt and records nothing. Tests: `tests/test_xq_cloud_submit.py`.
 - `launch --executor agy --implement`: starts an agy-bridge implementation job from a brief. The final
   `## Acceptance` `Files:` items become `--file`/`--glob` inputs and `--write-dir` scope; the bridge dry run and
   preflight run first; the job id is recorded on the assign event (`job`, `implement: true`).

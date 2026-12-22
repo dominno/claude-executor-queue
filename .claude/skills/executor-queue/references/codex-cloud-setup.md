@@ -15,7 +15,7 @@ xq. `xq.py` means the installed helper; see [Codex Cloud tasks](codex-cloud.md) 
 ## Create
 
 In Codex web, open **Settings → Environments**, or create an environment from the environment picker of a new task.
-Give it a recognizable name. Environments made from a desktop-app setup chat may not be visible to `codex cloud`;
+Give it a recognizable name. Environments made from a desktop-app setup chat may not be visible to `codex exec --cloud`;
 create and check the environment in the web interface.
 
 ## Repositories
@@ -115,23 +115,23 @@ failures without secret values. Resolve setup failures and repeat the diagnostic
 
 ## Wire into xq
 
-`codex cloud exec --env` and `codex cloud list --env` accept the **environment name or id**. The CLI fetches the
-environment list first, then matches the supplied value. Use the published environment's name or actual id;
-`ccarenv_…` values from a setup chat are **instance ids**, and `/local/…` app URLs identify **chats**. Neither is an
-environment id.
+`codex exec --cloud` (codex 0.175 or later) infers the environment from the repository's origin, so with one environment
+per repository you need no setting. To choose one of several, set its **id**, which starts with `asenvcfg_`: the CLI
+fails on a name. `ccarenv_…` values from a setup chat are **instance ids**, and `/local/…` app URLs identify **chats**.
+Neither is an environment id.
 
-Merge this fragment into the project's `.agents/config.json`, preserving other settings and replacing the
-placeholders with the checked environment and intended pushed branch:
+Merge this fragment into the project's `.agents/config.json`, preserving other settings; leave `env` out to let Codex
+infer it:
 
 ```json
-{"codex_cloud": {"env": "<environment name or id>", "attempts": 1, "branch": "<pushed branch>"}, "limits": {"codex-cloud": 1}}
+{"codex_cloud": {"env": "asenvcfg_<id>"}, "limits": {"codex-cloud": 1}}
 ```
 
-Run `xq.py doctor --offline --need codex-cloud` for local checks. With authorized network access, run
-`xq.py doctor --need codex-cloud` and `codex cloud list --env '<environment name or id>' --limit 1 --json`.
-A successful list check establishes CLI visibility, not that dependencies or secrets are correct; the web
-diagnostic above establishes readiness for the selected checks. Follow the [submission flow](codex-cloud.md#flow)
-with a fresh task id and an authorized pushed brief.
+Run `xq.py doctor --need codex-cloud`: it checks the CLI version, `codex exec --cloud` and the configured values
+locally. No free remote check exists; the web diagnostic above establishes readiness for the selected checks. The task
+delivers by pushing the branch `codex/xq-<id>`, so the GitHub connector needs write access to the repository; protect
+the default branch. Follow the [submission flow](codex-cloud.md#flow) with a fresh task id and an authorized pushed
+brief.
 
 ## Troubleshooting
 
@@ -144,8 +144,8 @@ with a fresh task id and an authorized pushed brief.
    A saved draft or an environment created only through a desktop setup chat may not be available.
 3. Check whether the CLI is using a different `CODEX_HOME`. Compare the setting in the owner shell and the shell
    running xq; different homes can select different login/configuration state. Do not print authentication files.
-4. Check the `--env` value: use the published name or id, not an instance id or local chat URL. Listing must work
-   in that workspace before changing xq's configuration will help.
+4. Check `codex_cloud.env`: use the published `asenvcfg_` id, not a name, an instance id or a local chat URL, or
+   remove it so that Codex infers the environment from origin.
 
 ### Dependencies or tools fail
 

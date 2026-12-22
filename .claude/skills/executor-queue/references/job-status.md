@@ -34,7 +34,7 @@ Use the installed helper to run an explicit refresh for the job or executor you 
 | --- | --- | --- |
 | Codex | `xq poll --id parser-tests` or `xq poll --executor codex` | A recorded job via the Codex companion. The query can update its heartbeat or record its terminal result. |
 | agy | `xq poll --id review-parser` or `xq poll --executor agy` | Local bridge queue and result artifacts. Direct delegates may have no observable state before their result is imported or recorded with `finish`. |
-| Codex Cloud | `xq poll --id greet-01` or `xq poll --executor codex-cloud` | `codex cloud status` for the recorded task id (network; plain `poll` skips it). Ready records done; anything unclear is an `unknown` observation, never done. [Codex Cloud](codex-cloud.md#poll) |
+| Codex Cloud | `xq poll --id greet-01` or `xq poll --executor codex-cloud` | Asks the recorded thread for its result (network; free while it works, one short turn when idle; plain `poll` skips it). A reported head found on origin's `codex/xq-<id>` records done; anything unclear is an `unknown` observation, never done. [Codex Cloud](codex-cloud.md#poll) |
 | Claude Code on the web | `xq cloud-collect --branch claude/session` | A report published on the selected Git branch. The report is evidence of a result and needs independent verification. |
 
 `xq poll` without filters keeps its existing behavior of checking Codex and importing agy artifacts. Use `cloud-collect` separately when authorized to fetch the web session's Git branch. Use `agy-sync` for the direct-delegate exit and result procedure. Updates occur when you run the corresponding command. [agy result handling](agy.md) · [Web session collection](cloud.md)
@@ -71,6 +71,7 @@ Add `--json` to the same read-only status command. The top-level object contains
 
 `state` is the recorded task lifecycle. `observation` is the most recent recorded executor observation for this attempt. When present, it contains `source`, `state` and `observed_at`.
 
+- `session_url` appears on tasks of a Claude Code web session that `cloud-envelope --submit` started.
 - `source` is `codex`, `agy`, `cloud` or `codex-cloud`.
 - The observation's `state` is `queued`, `running`, `done`, `failed`, `blocked`, `cancelled`, `unknown`, `unavailable` or `orphaned` (the Codex companion still reports the job running but its worker process has exited). Cloud reports provide terminal observations. `observation: null` means the ledger has no observation for that attempt.
 - `verdict` records the independent review as `pass`, `fixes`, `reject` or `null`. `merged` reports whether the ledger has a merge record.
