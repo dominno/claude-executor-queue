@@ -292,7 +292,7 @@ The JSONL events were observed with codex-cli 0.179.0. The parsers live in
 `scripts/executor_queue/adapters/codex_cloud_parse.py`; lines that are not JSON events are skipped:
 
 - thread id: the UUID of the `thread.started` event;
-- turn: `turn.started`, then `item.completed` items; `turn.failed` and `error` events are a failed turn;
+- turn: `turn.started`, then `item.completed` items; a `turn.failed` event is a failed turn;
 - answer: the text of the last `agent_message` item with phase `final_answer`; its one `XQ-RESULT:` line must hold a
   JSON object with a known status, and `done` needs a full 40-character head.
 
