@@ -1005,9 +1005,10 @@ def test_python38_syntax_and_stdlib():
     sources = sorted(SCRIPT.parent.rglob('*.py'))
     assert SCRIPT in sources and len(sources) > 1
     # Stdlib only; the one non-stdlib name is the skill's own package (relative imports inside it).
-    allowed = {'argparse', 'contextlib', 'copy', 'datetime', 'fcntl', 'functools', 'glob', 'hashlib',
-               'fnmatch', 'json', 'math', 'msvcrt', 'os', 'pathlib', 're', 'shlex', 'shutil', 'stat',
-               'subprocess', 'sys', 'tempfile', 'threading', 'time', 'executor_queue'}
+    allowed = {'argparse', 'collections', 'contextlib', 'copy', 'datetime', 'fcntl', 'functools', 'glob', 'hashlib',
+               'fnmatch', 'json', 'math', 'msvcrt', 'os', 'pathlib', 'pty', 'queue', 're', 'select', 'shlex',
+               'shutil', 'stat', 'struct', 'subprocess', 'sys', 'tempfile', 'termios', 'threading', 'time',
+               'executor_queue'}
     for source in sources:
         tree = ast.parse(source.read_text(encoding='utf-8'), feature_version=(3, 8))
         for node in ast.walk(tree):
