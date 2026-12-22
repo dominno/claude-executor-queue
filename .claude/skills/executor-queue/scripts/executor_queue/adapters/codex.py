@@ -24,8 +24,11 @@ from .codex_worktree import (codex_delivery, codex_scope_paths, DEPENDENCY_DIRS,
 
 # --- ADAPTERS: Codex ----------------------------------------------------------------------------------------------
 
-# `codex cloud ...` (codex-cloud submissions and queries) runs remotely: it never holds a local Codex slot.
+# Codex Cloud submissions and queries run remotely: they never hold a local Codex slot. `codex cloud ...` was the
+# command before codex-cli 0.175. Only the exact word order xq uses counts, so a local prompt that mentions --cloud
+# is still a local run.
 CODEX_NON_TASK = ('--version', '--help', 'login', 'logout', 'status', 'completion', 'app-server', 'cloud')
+CODEX_REMOTE_RUNS = (('exec', '--cloud'), ('exec', 'resume', '--cloud'))
 
 
 def primary_checkout_message(root, tid):
@@ -259,6 +262,8 @@ class CodexAdapter(ExecutorAdapter):
 
     @staticmethod
     def live_process(name, tokens):
+        if any(tokens[i:i + len(remote)] == list(remote) for remote in CODEX_REMOTE_RUNS for i in (1, 2)):
+            return False
         if name == 'codex':
             return not any(t in CODEX_NON_TASK for t in tokens[1:2])
         if name in ('node', 'nodejs'):

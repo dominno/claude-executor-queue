@@ -1,5 +1,6 @@
-"""Codex Cloud deliveries (ADAPTERS): collect the untrusted diff of a ready task (codex cloud diff), inspect it, and
-apply it for the lead with git apply -3 in a fresh worktree at the recorded base, never automatically.
+"""Codex Cloud deliveries (ADAPTERS): collect the untrusted diff of a finished task (recorded base to the head of the
+branch it pushed), inspect it, and apply it for the lead with git apply -3 in a fresh worktree at the recorded base,
+never automatically.
 
 Git is the parser of record: `git apply --numstat --summary -z` reads the exact bytes (writing nothing), and its
 paths and modes must agree with xq's own parse. After applying, the staged modes and paths are checked again."""
@@ -10,19 +11,24 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 
-from ..core import paths
+from ..core import paths, repo
 from ..core.config import config
 from ..core.ledger import append, append_checked, snapshot
-from ..core.repo import same_worktree, task_brief
+from ..core.repo import ancestor, same_worktree, task_brief
 from ..core.review import print_sensitive, sensitive_path, sensitive_warning
 from ..core.state import refuse_imported, require_task, unknown_task
 from ..core.util import display_name, fail, listed_paths, short, short_reason
 from ..core.worktree import task_worktree_target
 from ..port import runner
 from ..port.runner import worktree_env, worktree_git, WORKTREE_GIT_CONFIG
-from .codex_cloud import CODEX_CLOUD, write_cloud_file
+from .codex_cloud_batch import CODEX_CLOUD
+from .codex_cloud_session import write_cloud_file
 
 
+# Fixed output whatever the user's git config says: no external diff or textconv, a/ and b/ prefixes, and submodule
+# changes as gitlink sections the inspection refuses (diff.submodule=log would hide them from it).
+BRANCH_DIFF_OPTIONS = ('--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative',
+                       '--submodule=short', '--ignore-submodules=none', '--src-prefix=a/', '--dst-prefix=b/')
 CODEX_CLOUD_MAX_FILE_BYTES = 1 << 20  # per changed file; config codex_cloud.max_file_bytes overrides it
 CODEX_CLOUD_DIFF_TIMEOUT = 120
 CODEX_CLOUD_APPLY_TIMEOUT = 900  # git apply --3way in a fresh worktree; a killed apply leaves only that worktree
@@ -230,30 +236,46 @@ def cloud_task(known, tid, command):
     return task
 
 
+def branch_diff(root, task):
+    """The exact bytes of the diff from the recorded base to the delivery branch, fetched now; the branch must still
+    be at the head poll recorded and contain the base."""
+    tid, branch = task['id'], task['cloud_branch']
+    head = repo.fetch_branch(branch, root)
+    if head != task['cloud_head']:
+        fail('{}: origin branch {} moved to {} after the task finished at {}; nothing recorded (inspect who pushed, '
+             'then reject the attempt or assign a fresh id)'.format(tid, branch, short(head),
+                                                                    short(task['cloud_head'])))
+    if not ancestor(task['base'], head, root):
+        fail('{}: origin branch {} ({}) does not contain the recorded base {}; nothing recorded (reject this '
+             'attempt)'.format(tid, branch, short(head), short(task['base'])))
+    result = runner.run_bytes(['git', 'diff', *BRANCH_DIFF_OPTIONS, task['base'], head, '--'], cwd=str(root),
+                              timeout=CODEX_CLOUD_DIFF_TIMEOUT)
+    if result.returncode:
+        fail('git diff of {} failed (exit {}): {}; nothing recorded'.format(branch, result.returncode,
+                                                                           short_reason(result.stderr)))
+    return result.stdout
+
+
 def collect_cloud_diff(root, a):
-    """codex-cloud-collect: save the ready task's diff (untrusted) with its sha256, list paths, warn, never apply."""
+    """codex-cloud-collect: save the done task's diff (untrusted) with its sha256, list paths, warn, never apply."""
     known, stamp = snapshot(root)
     task = cloud_task(known, a.id, 'codex-cloud-collect')
-    if task.get('status') != 'done' or not task.get('job'):
-        fail('{0} is {1}; collect needs a ready (done) codex-cloud task with a task id: xq.py poll --id {0}'.format(
-            a.id, task.get('status')))
+    if task.get('status') != 'done':
+        fail('{0} is {1}; collect needs a done codex-cloud task: xq.py poll --id {0}'.format(a.id, task.get('status')))
+    if not (task.get('cloud_branch') and task.get('cloud_head') and task.get('base')):
+        fail('{0} has no delivery branch recorded by poll (finished by hand, or submitted before codex exec --cloud); '
+             'take its work from Codex web under a fresh id'.format(a.id))
     if task.get('cloud_applied_sha256') and not a.recollect:
         fail('{0}: a collected diff was already applied in {1}; pass --recollect to collect again (the next pass '
              'then needs the new diff applied)'.format(a.id, display_name(str(task.get('worktree')))))
-    attempt = ['--attempt', str(a.attempt)] if a.attempt else []
-    result = runner.run_bytes(['codex', 'cloud', 'diff', *attempt, '--', task['job']], cwd=str(root),
-                              timeout=CODEX_CLOUD_DIFF_TIMEOUT)
-    if result.returncode:
-        fail('codex cloud diff {} failed (exit {}): {}; nothing recorded'.format(
-            task['job'], result.returncode, short_reason(result.stderr or runner.captured_text(result.stdout))))
-    name = a.id + ('.attempt{}'.format(a.attempt) if a.attempt else '') + '.diff'
-    saved, digest = write_cloud_file(root, name, result.stdout)
+    data = branch_diff(root, task)
+    saved, digest = write_cloud_file(root, a.id + '.diff', data)
     limit = config(root).get('codex_cloud', {}).get('max_file_bytes', CODEX_CLOUD_MAX_FILE_BYTES)
-    found = diff_findings(root, result.stdout, limit)
+    found = diff_findings(root, data, limit)
     brief = task_brief(root, task)
     sensitive = [path for path in found['paths'] if sensitive_path(path, a.id, brief)]
     append_checked(root, [dict(event='seen', id=a.id, cloud_diff=saved, cloud_diff_sha256=digest,
-                               cloud_diff_attempt=a.attempt, cloud_diff_paths=found['paths'][:500],
+                               cloud_diff_head=task['cloud_head'], cloud_diff_paths=found['paths'][:500],
                                cloud_diff_problems=found['problems'][:50], cloud_diff_sensitive=sensitive[:50])], stamp)
     print('{}: collected {} (sha256 {}, {} path(s): {})'.format(a.id, saved, digest[:12], len(found['paths']),
                                                               listed_paths(found['paths'])))
@@ -261,8 +283,7 @@ def collect_cloud_diff(root, a):
     for problem in found['problems'][:20]:
         print('PROBLEM {}: {}'.format(a.id, problem))
     if found['problems']:
-        print('{}: the diff is kept for inspection and is never applied; reject this attempt or collect another '
-              '(--attempt N)'.format(a.id))
+        print('{}: the diff is kept for inspection and is never applied; reject this attempt'.format(a.id))
         return 1
     print('Next: inspect the untrusted diff ({}) before any test, then xq.py codex-cloud-apply --id {} '
           '[--worktree <absolute path>]'.format(saved, a.id))

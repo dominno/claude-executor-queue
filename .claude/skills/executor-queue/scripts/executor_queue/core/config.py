@@ -90,7 +90,8 @@ def config(root):
              'prune: idle_hours/pressure_idle_hours finite nonnegative hours, auto_on_pressure/on_merge boolean, '
              'keep_file/receipt_dir repo-relative paths, keep_if_command/salvage_command command string or argv list; '
              'worktree: dir nonempty path, branch_prefix string, sparse_base null or repo-relative directory list; '
-             'codex_cloud: {{"env": "<environment id or name>", "attempts": 1-4, "branch": "<branch>", '
+             'codex_cloud: {{"env": "<asenvcfg_ environment id>", "attempts": 1-4 (only 1 can be submitted), '
+             '"branch": "<origin default branch>", '
              '"max_file_bytes": positive integer, "stall_after": duration such as 4h, "smoke": '
              'commands/required_env/forbidden_env_patterns/'
              'reachable_urls/blocked_urls lists of strings (URLs: https only, no credentials)}}; '
@@ -140,15 +141,16 @@ def check_agy_config(data):
 # Branch tokens; environment names may also contain spaces (never control characters or option-like leading '-').
 CODEX_CLOUD_TOKEN_RE = re.compile(r'^[A-Za-z0-9._:/@+=-]{1,200}$')
 CODEX_CLOUD_KEYS = ('env', 'attempts', 'branch', 'max_file_bytes', 'smoke', 'stall_after')
-CODEX_CLOUD_MAX_ATTEMPTS = 4  # Codex Cloud's best-of-N maximum
+CODEX_CLOUD_MAX_ATTEMPTS = 4  # accepted for old configs; codex-cloud refuses to submit more than 1
 CODEX_CLOUD_SMOKE_KEYS = ('commands', 'required_env', 'forbidden_env_patterns', 'reachable_urls', 'blocked_urls')
 CODEX_CLOUD_HTTPS_RE = re.compile(
     r'https://(?:\[[0-9A-Fa-f:.]+\]|[^/?#:@\\\s\[\]]+)(?::([0-9]{1,5}))?(?:[/?#][^\s]*)?')
 
 
 def check_codex_cloud_config(data):
-    """Raise ValueError for an invalid codex_cloud object. Every key is optional here; assign --executor codex-cloud
-    refuses a missing env with the fix."""
+    """Raise ValueError for an invalid codex_cloud object. Every key is optional. Values the current Codex CLI cannot
+    use (an environment name, attempts above 1) stay valid here, so an existing config keeps working: the submission
+    warns about the first and refuses the second."""
     value = data.get('codex_cloud', {})
     if not isinstance(value, dict) or set(value) - set(CODEX_CLOUD_KEYS):
         raise ValueError()

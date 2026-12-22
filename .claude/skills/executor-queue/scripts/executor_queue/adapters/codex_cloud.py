@@ -1,15 +1,17 @@
-"""The Codex Cloud adapter (ADAPTERS): tasks submitted with `codex cloud exec` from a pushed brief, refreshed with
-`codex cloud status`, collected with `codex cloud diff` (codex_cloud_diff) and verified like any delivery.
+"""The Codex Cloud adapter (ADAPTERS): tasks submitted with `codex exec --cloud` from a pushed brief and refreshed by
+asking their thread (codex_cloud_session), collected as the diff of the branch they push (codex_cloud_diff) and
+verified like any delivery.
 
-Unlike the other executors, xq submits this one itself (assign), because the task id exists only in the output of
+Unlike the other executors, xq submits this one itself (assign), because the thread id exists only in the output of
 the submitting command: the assign event is the receipt written before the remote call, and the call's raw output
-is saved next to the ledger before anything is parsed.
+is saved next to the ledger.
 """
 
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import sys
@@ -17,8 +19,8 @@ import sys
 from ..core import ledger, paths
 from ..core.brief import compose_out_refusal, compose_prompt, lint_brief_shape, read_brief_text
 from ..core.config import brief_lint_settings, config
-from ..core.ledger import append, append_checked, executor_observation, snapshot
-from ..core.repo import brief_path, require_main, resolve_commit
+from ..core.ledger import snapshot
+from ..core.repo import brief_path, origin_default, require_main, resolve_commit
 from ..core.state import valid_branch
 from ..core.util import display_name, fail, short, short_reason, SLOT_LIMITS
 from ..port import runner
@@ -27,22 +29,19 @@ from .cloud import pushed_brief_base
 from .codex import check_beyond_base, CodexAdapter
 from .codex_cloud_batch import (age_seconds, CODEX_CLOUD, collect_pasted_branch, PASTED_BRANCH_PREFIX,
                                 pasted_reviewed_statuses, pasted_status_only, stall_seconds)
-from .codex_cloud_parse import parse_cloud_status, parse_cloud_task_id
+from .codex_cloud_session import (CLOUD_REVIEW_DIR, delivery_branch, delivery_section, poll_cloud_tasks,
+                                  submit_cloud_task, write_cloud_file)
 
 
-CLOUD_REVIEW_DIR = '.agents/review/codex-cloud'  # private: init excludes .agents/review/
 # One argv string: Linux refuses a single argument above 128 KiB (MAX_ARG_STRLEN).
 CODEX_CLOUD_QUERY_MAX = 100000
-CODEX_CLOUD_EXEC_TIMEOUT = 180
-CODEX_CLOUD_STATUS_TIMEOUT = 60
+CODEX_CLOUD_MIN_VERSION = (0, 175)  # `codex exec --cloud` replaced `codex cloud` and `codex apply`
+CODEX_CLOUD_UPDATE = 'update the Codex CLI: npm install -g @openai/codex'
 CLOUD_OPTIONS_REFUSAL = ('assign --executor codex-cloud takes no --{}: xq composes the prompt, submits it with codex '
-                         'cloud exec and records the Codex Cloud task id; codex-cloud-apply creates the worktree later')
-CODEX_CLOUD_ENV_FIX = ('set codex_cloud.env to an environment id or name from Codex web; '
-                      'see references/codex-cloud-setup.md')
-CODEX_CLOUD_WORKSPACE_FIX = (
-    'use the same workspace login as Codex web: codex logout then codex login; ask the owner to edit '
-    'forced_chatgpt_workspace_id in ~/.codex/config.toml if needed; Publish the environment in Codex web; '
-    'check whether CODEX_HOME is set to another config; see references/codex-cloud-setup.md')
+                         'exec --cloud and records the thread id; codex-cloud-apply creates the worktree later')
+CODEX_CLOUD_ENV_FIX = ('remove codex_cloud.env (the environment is then inferred from origin) or set it to an id with '
+                       'asenvcfg_ from Codex web; see references/codex-cloud-setup.md')
+ENV_ID_RE = re.compile(r'[A-Za-z0-9_.-]*asenvcfg_[A-Za-z0-9_.-]+')
 
 
 def cloud_env_refusal(env):
@@ -50,6 +49,15 @@ def cloud_env_refusal(env):
     if env and (env.startswith('ccarenv_') or '://' in env):
         return 'instance id or URL, not an environment id or name'
     return None
+
+
+def cloud_env_warning(env):
+    """Why a configured codex_cloud.env is not passed to codex exec --cloud, or None (codex accepts only an id)."""
+    if not env or ENV_ID_RE.fullmatch(env):
+        return None
+    return ('codex_cloud.env {} is not an environment id (codex exec --cloud takes only an id with asenvcfg_, not a '
+            'name): not passed, the environment is inferred from origin; {}'.format(
+                json.dumps(env), CODEX_CLOUD_ENV_FIX))
 
 
 def codex_cloud_smoke_prompt(smoke):
@@ -119,31 +127,37 @@ def write_codex_cloud_smoke(root, output=None):
     return 0
 
 
-def write_cloud_file(root, name, text):
-    """Write text or bytes to private .agents/review/codex-cloud/<name>; (repo-relative path, sha256)."""
-    folder = root / CLOUD_REVIEW_DIR
-    paths.safe_path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    raw = text if isinstance(text, bytes) else text.encode('utf-8')
-    with paths.safe_open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 'wb') as stream:
-        stream.write(raw)
-    return CLOUD_REVIEW_DIR + '/' + name, hashlib.sha256(raw).hexdigest()
+def submission_env(settings):
+    """The environment id to pass, or None (inferred from origin); warns about a value that is not an id."""
+    warning = cloud_env_warning(settings.get('env'))
+    if warning:
+        print('WARN ' + warning, file=sys.stderr)
+    return None if warning else settings.get('env')
 
 
-def raw_excerpt(text, limit=500):
-    """Printable excerpt of external output for the ledger (the full text is in the saved file)."""
-    return ''.join(ch if ch.isprintable() or ch == '\n' else '?' for ch in text.strip())[:limit]
+def submission_branch(root, settings):
+    """The branch the brief is checked on; it must be origin's default branch, the only one Codex Cloud starts
+    from."""
+    if settings.get('attempts', 1) > 1:
+        fail('codex_cloud.attempts is {}, but codex exec --cloud runs one attempt (best-of-N is gone); remove it or '
+             'set it to 1, and submit further attempts under fresh ids'.format(settings['attempts']))
+    branch = settings.get('branch') or require_main(root)
+    head = runner.git('ls-remote', '--symref', 'origin', 'HEAD', check=False, cwd=root)
+    match = re.search(r'^ref: refs/heads/(\S+)\tHEAD$', head, re.M)
+    default = match.group(1) if match else origin_default(root)
+    if branch != default:
+        fail('codex-cloud branch {} is not the origin default branch ({}): codex exec --cloud has no --branch and '
+             'always starts from the default branch; push the brief there and set codex_cloud.branch (or main) to '
+             'it'.format(display_name(branch), display_name(default or 'unknown')))
+    return branch
 
 
-def codex_cloud_settings(root):
-    settings = config(root).get('codex_cloud', {})
-    if not settings.get('env'):
-        fail('assign --executor codex-cloud needs .agents/config.json codex_cloud.env, the environment id or name '
-             '(connect GitHub and create an environment in Codex web; codex cloud list shows ids); see '
-             'references/codex-cloud.md')
-    if cloud_env_refusal(settings['env']):
-        fail('codex_cloud.env: {}; {}'.format(cloud_env_refusal(settings['env']), CODEX_CLOUD_ENV_FIX))
-    return settings
+def refuse_used_delivery_branch(root, tid):
+    """A delivery branch that already exists on origin could be mistaken for this task's work."""
+    branch = delivery_branch(tid)
+    valid_branch(branch, root)
+    if runner.git('ls-remote', '--heads', 'origin', 'refs/heads/' + branch, cwd=root).strip():
+        fail('origin already has the delivery branch {}; assign a fresh id'.format(branch))
 
 
 def refuse_resubmission(root, tid):
@@ -182,152 +196,24 @@ def prepare_cloud_assign(root, a):
             fail(CLOUD_OPTIONS_REFUSAL.format(option))
     if getattr(a, 'read_only', False):
         fail(CLOUD_OPTIONS_REFUSAL.format('read-only'))
-    settings = codex_cloud_settings(root)
+    settings = config(root).get('codex_cloud', {})
     refuse_resubmission(root, a.id)
     if a.queued:
         return {}
-    branch = settings.get('branch') or require_main(root)
+    branch = submission_branch(root, settings)
+    env = submission_env(settings)
     path, brief = brief_path(root, a.brief)
     lint_cloud_brief(root, path)
     base = pushed_brief_base(root, path, brief, branch)
+    refuse_used_delivery_branch(root, a.id)
     text = compose_prompt(root, read_brief_text(path), brief, config(root).get('context_files', []))
+    text += delivery_section(a.id, base, branch)
     size = len(text.encode('utf-8'))
     if size > CODEX_CLOUD_QUERY_MAX:
-        fail('composed prompt is {} bytes (max {} for one codex cloud exec argument); trim context_files or the '
+        fail('composed prompt is {} bytes (max {} for one codex exec argument); trim context_files or the '
              'brief'.format(size, CODEX_CLOUD_QUERY_MAX))
     prompt, digest = write_cloud_file(root, a.id + '.prompt.md', text)
-    return dict(base=base, branch=branch, env=settings['env'], attempts=settings.get('attempts', 1),
-                prompt=str(root / prompt), prompt_sha256=digest)
-
-
-def exec_argv(fields, query):
-    return ['codex', 'cloud', 'exec', '--env', fields['env'], '--attempts', str(fields['attempts']),
-            '--branch', fields['branch'], '--', query]
-
-
-def recorded_query(task):
-    """The composed prompt the assign event recorded, re-checked against its sha256."""
-    try:
-        with paths.safe_open(Path(task['prompt']), os.O_RDONLY, 'rb') as stream:
-            raw = stream.read()
-    except (KeyError, OSError) as exc:
-        fail('cannot read the recorded prompt of {}: {}'.format(task['id'], exc))
-    if hashlib.sha256(raw).hexdigest() != task.get('prompt_sha256'):
-        fail('the composed prompt of {} changed after assign; nothing was submitted (close it and assign a fresh '
-             'id)'.format(task['id']))
-    return raw.decode('utf-8')
-
-
-def submit_command(a):
-    return 'python3 xq.py assign --id {} --executor codex-cloud --brief {} --submit'.format(a.id, shlex.quote(a.brief))
-
-
-def start_submission(root, tid):
-    """Under the ledger lock: check the task is recorded and unsubmitted, then write the submit_started receipt
-    before any remote call; returns the task."""
-    with ledger.ledger_lock(root):
-        task = ledger.state(root).get(tid, {})
-        if (task.get('executor') != CODEX_CLOUD or task.get('status') != 'running' or task.get('job') or
-                task.get('cloud_submit_started')):
-            fail('{} is not a recorded, unsubmitted codex-cloud task; nothing was submitted'.format(tid))
-        append(root, dict(event='seen', id=tid, cloud_submit_started=ledger.now()))
-    return task
-
-
-def submit_cloud_task(root, a, dry_run=False):
-    """Run codex cloud exec for the recorded assignment (assign --submit) and record its receipt: submit_started
-    before the call, then the task id or a PROBLEM. Without --submit the task stays queued."""
-    if a.queued:
-        if dry_run:
-            print('queued: nothing would be submitted')
-        else:
-            print('{}: recorded as queued, not submitted; submit it with: {}'.format(a.id, submit_command(a)))
-        return 0
-    if dry_run:
-        fields = a.prepared
-        print('would run: {} "$(cat {})"'.format(' '.join(shlex.quote(x) for x in exec_argv(fields, '')[:-1]),
-                                                 shlex.quote(fields['prompt'])))
-        print('base {} (origin {}), prompt sha256 {}; nothing recorded'.format(
-            short(fields['base']), fields['branch'], fields['prompt_sha256'][:12]))
-        return 0
-    query = recorded_query(ledger.state(root).get(a.id, {'id': a.id}))
-    task = start_submission(root, a.id)
-    result = runner.run(exec_argv(task, query), cwd=str(root), timeout=CODEX_CLOUD_EXEC_TIMEOUT, stdin_null=True)
-    output, digest = write_cloud_file(root, a.id + '.exec.txt', 'exit: {}\n--- stdout\n{}\n--- stderr\n{}'.format(
-        result.returncode, result.stdout, result.stderr))
-    job = parse_cloud_task_id(result.stdout + '\n' + result.stderr)
-    clean = bool(job) and result.returncode == 0
-    row = dict(event='seen', id=a.id, cloud_exec_exit=result.returncode, cloud_exec_output=output,
-               cloud_exec_sha256=digest, cloud_exec_excerpt=raw_excerpt(result.stdout or result.stderr),
-               observation=executor_observation(CODEX_CLOUD, 'running' if clean else 'unknown'))
-    if job:
-        row['job'] = job
-    append(root, row)  # The receipt is never dropped, even if the task changed meanwhile.
-    return report_submission(a.id, task, job, result, output)
-
-
-def report_submission(tid, task, job, result, output):
-    if job and not result.returncode:
-        print('{}: submitted Codex Cloud task {} (env {}, branch {}, base {}); next: xq.py poll --id {} --wait'.format(
-            tid, job, task['env'], task['branch'], short(task['base']), tid))
-        return 0
-    if job:
-        print('PROBLEM {}: codex cloud exec exited {} but printed task {} (recorded); check codex cloud status {} '
-              '(raw output {})'.format(tid, result.returncode, job, job, output))
-        return 1
-    reason = 'exited {}: {}'.format(result.returncode, short_reason(result.stderr or result.stdout)) \
-        if result.returncode else 'printed no single task id'
-    print('PROBLEM {0}: codex cloud exec {1} (raw output {2}); a task may still exist: check codex cloud list --env '
-          '{3}. Never submit {0} again: record finish --id {0} --status failed --summary "<what happened>", then '
-          'assign a fresh id'.format(tid, reason, output, shlex.quote(task['env'])))
-    return 1
-
-
-def cloud_status_rows(root, task, quiet, notes):
-    """(rows, exit code) for one running codex-cloud task from codex cloud status."""
-    tid, job, previous = task['id'], task.get('job'), (task.get('observation') or {}).get('state')
-    if not job:
-        print('PROBLEM {0}: no Codex Cloud task id recorded (see {1}); find it with codex cloud list, then '
-              'finish --id {0} --status failed and assign a fresh id'.format(tid, task.get('cloud_exec_output')))
-        return [], 1
-    result = runner.run(['codex', 'cloud', 'status', '--', job], cwd=str(root), timeout=CODEX_CLOUD_STATUS_TIMEOUT,
-                        stdin_null=True)
-    output, _ = write_cloud_file(root, tid + '.status.txt', 'exit: {}\n--- stdout\n{}\n--- stderr\n{}'.format(
-        result.returncode, result.stdout, result.stderr))
-    state, label = parse_cloud_status(result.stdout)
-    observed = 'unavailable' if state == 'unknown' and result.returncode else state
-    observation = executor_observation(CODEX_CLOUD, {'ready': 'done'}.get(observed, observed))
-    closed = {'preserve_closed': True} if task.get('closed') else {}
-    if state == 'ready':
-        print('{}: done ({}); next: xq.py codex-cloud-collect --id {}'.format(tid, label, tid))
-        summary = ('Codex Cloud task {} is {}; collect the diff: xq.py codex-cloud-collect --id {} '
-                   '[--attempt N]').format(job, label, tid)
-        return [dict(event='finish', id=tid, status='done', summary=summary, observation=observation, **closed)], 0
-    if state == 'failed':
-        print('{}: failed ({})'.format(tid, label))
-        summary = 'Codex Cloud task {} reported {}; raw status {}'.format(job, label, output)
-        return [dict(event='finish', id=tid, status='failed', summary=summary, observation=observation, **closed)], 0
-    if state == 'running':
-        if not quiet:
-            print('{}: running ({})'.format(tid, label))
-        changed = previous != 'running' or task.get('cloud_status') != label
-        return ([dict(event='seen', id=tid, cloud_status=label, observation=observation)] if changed else []), 0
-    if notes is not None and observed == 'unavailable':
-        notes[tid] = 'unavailable'
-    print('PROBLEM {}: codex cloud status {} gave no clear state ({}); raw output {}; nothing finished'.format(
-        tid, job, 'exit {}: {}'.format(result.returncode, short_reason(result.stderr)) if observed == 'unavailable'
-        else display_name(label or short_reason(result.stdout) or 'empty')[:80], output))
-    return ([dict(event='observe', id=tid, observation=observation)] if previous != observed else []), 1
-
-
-def poll_cloud_tasks(root, tasks, stamp, quiet=False, notes=None):
-    rows, code = [], 0
-    for task in tasks:
-        found, status = cloud_status_rows(root, task, quiet, notes)
-        rows += found
-        code = max(code, status)
-    append_checked(root, rows, stamp)
-    return code
+    return dict(base=base, branch=branch, env=env, prompt=str(root / prompt), prompt_sha256=digest)
 
 
 # --- pasted runs: the user pastes the prompt into Codex web by hand (codex_cloud_batch collects them) ---------------
@@ -432,32 +318,42 @@ def pasted_stall_problems(root, tasks, settings):
     return problems, {t['id'] for t in pasted}
 
 
+def codex_cloud_cli_checks(root, check):
+    """The installed codex is new enough and its exec command has --cloud (local --version and --help only)."""
+    shown = runner.run(['codex', '--version'], cwd=str(root), stdin_null=True)
+    match = re.search(r'\b(\d+)\.(\d+)(?:\.\d+)?', shown.stdout) if shown.returncode == 0 else None
+    check('Codex CLI version', match and tuple(map(int, match.groups())) >= CODEX_CLOUD_MIN_VERSION,
+          match.group(0) if match else short_reason(shown.stderr or shown.stdout) or 'unknown',
+          'needs >= 0.175; ' + CODEX_CLOUD_UPDATE)
+    usage = runner.run(['codex', 'exec', '--help'], cwd=str(root), stdin_null=True)
+    listed = usage.returncode == 0 and re.search(r'(?<![\w-])--cloud(?![\w-])', usage.stdout)
+    check('codex exec --cloud', listed, 'available' if listed else 'not listed by codex exec --help',
+          CODEX_CLOUD_UPDATE)
+
+
 def codex_cloud_doctor_checks(root, a, check, settings):
-    """doctor --need codex-cloud: the Codex CLI, codex_cloud.env, origin, the cloud branch, and (online) the env."""
+    """doctor --need codex-cloud: the Codex CLI and its cloud support, codex_cloud.env, origin and the cloud branch.
+    Local checks only: nothing here can see the environment itself (a cloud run would use the owner's quota)."""
     codex = shutil.which('codex')
     check('Codex CLI', codex, codex or 'not on PATH', 'npm install -g @openai/codex; codex login')
+    if codex:
+        codex_cloud_cli_checks(root, check)
     cloud = settings.get('codex_cloud', {})
     env = cloud.get('env')
-    refusal = cloud_env_refusal(env)
-    check('codex_cloud.env', env and not refusal, refusal or env or 'unset', CODEX_CLOUD_ENV_FIX)
+    refusal, warning = cloud_env_refusal(env), cloud_env_warning(env)
+    if warning and not refusal:
+        print('WARN ' + warning)
+    else:
+        check('codex_cloud.env', not refusal, refusal or env or 'unset (inferred from origin)', CODEX_CLOUD_ENV_FIX)
+    if cloud.get('attempts', 1) > 1:
+        check('codex_cloud.attempts', False, str(cloud['attempts']), 'codex exec --cloud runs one attempt; set it to 1')
     has_origin = runner.run(['git', 'remote', 'get-url', 'origin'], cwd=root).returncode == 0
     check('origin', has_origin, 'configured' if has_origin else 'not configured',
           'Codex Cloud runs on the pushed GitHub repository')
     branch = cloud.get('branch') or settings.get('main')
     print('codex-cloud branch: {}'.format(branch or 'default branch (config main / origin/HEAD)'))
-    if a.offline or not (codex and env) or refusal:
-        print('SKIP Codex Cloud environment probe ({})'.format(
-            '--offline' if a.offline else 'needs codex and a valid environment id or name'))
-        return
-    probe = runner.run(['codex', 'cloud', 'list', '--env', env, '--limit', '1', '--json'], cwd=str(root), timeout=60,
-                       stdin_null=True)
-    if 'no cloud environments are available for this workspace' in (probe.stdout + '\n' + probe.stderr).lower():
-        check('Codex Cloud workspace environments', False, 'no cloud environments are available for this workspace',
-              CODEX_CLOUD_WORKSPACE_FIX)
-        return
-    check('Codex Cloud environment', probe.returncode == 0, 'reachable' if probe.returncode == 0 else
-          short_reason(probe.stderr or probe.stdout) or 'exit {}'.format(probe.returncode),
-          'codex login; check the environment id or name with codex cloud list')
+    print('NOTE the Codex Cloud environment itself is not probed; check it with a smoke task in Codex web '
+          '(references/codex-cloud-setup.md)')
 
 
 def cloud_verify_delivery(root, t, a, checkout, next_verify):
@@ -483,8 +379,8 @@ def cloud_check_verified_head(root, t, a, head, checkout, next_verify):
 
 
 class CodexCloudAdapter(ExecutorAdapter):
-    """Codex Cloud tasks: submitted by assign from a pushed brief, polled with codex cloud status, delivered as a
-    diff the lead collects, applies in a worktree at the recorded base, commits and verifies."""
+    """Codex Cloud tasks: submitted by assign from a pushed brief, polled by asking their thread, delivered as a
+    pushed branch whose diff the lead collects, applies in a worktree at the recorded base, commits and verifies."""
     name = CODEX_CLOUD
     submits = True
     pastes = True
@@ -492,7 +388,7 @@ class CodexCloudAdapter(ExecutorAdapter):
     verify_needs_head = True
     observes_running_only = True
     delivery_label = 'recorded Codex Cloud'
-    queued_hint = 'submit it: assign --id {0} --executor codex-cloud --brief <b> --submit (runs codex cloud exec)'
+    queued_hint = 'submit it: assign --id {0} --executor codex-cloud --brief <b> --submit (runs codex exec --cloud)'
     heartbeat_fields = ('cloud_status',)
     prepare_assign = staticmethod(prepare_cloud_assign)
     submit = staticmethod(submit_cloud_task)
