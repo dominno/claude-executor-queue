@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v3.14 — 3.14.0 — 2026-12-22
 
 ### Documentation
 - README opens with what xq does, one real run (Claude Code hands a task to Codex; `xq merge` refuses a merge that
