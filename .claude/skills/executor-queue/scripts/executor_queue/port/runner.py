@@ -1,14 +1,18 @@
 """The process runner (PORT): the one place every external process starts, Git helpers for executor worktrees
 and the live executor process count."""
 
+import collections
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 from ..core import paths, util
 from ..core.capacity import parse_meminfo, parse_swapusage, parse_vm_stat
@@ -22,7 +26,8 @@ GIT_NETWORK_TIMEOUT = 300
 # --- PORT: process runner -----------------------------------------------------------------------------------------
 
 # Every external process (git, the Codex companion, agy-bridge, ps/PowerShell) starts through run(), run_input(),
-# run_bytes() or, for a bounded streaming read, open_process(): the place tests stub to fake a process.
+# run_bytes(), run_lines() (react to output as it arrives), run_pty() (a program that needs a terminal) or, for a
+# bounded streaming read, open_process(): the place tests stub to fake a process.
 
 def process_env(argv, env):
     if argv and argv[0] == 'git':
@@ -99,6 +104,135 @@ def open_process(argv, cwd=None, env=None):
     """Start a process whose binary stdout the caller streams (stderr discarded); raises OSError."""
     return subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             env=process_env(argv, env))
+
+
+# ended: 'exit' (the process finished), 'stopped' (on_line asked for it) or 'timeout'.
+StreamResult = collections.namedtuple('StreamResult', 'returncode stdout stderr ended')
+
+
+def stop_process(process):
+    """End this one child (terminate, then kill); never a process group or anything looked up by name."""
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def queue_lines(stream, lines):
+    for line in iter(stream.readline, b''):
+        lines.put(line)
+    lines.put(None)
+
+
+def run_lines(argv, on_line, cwd=None, timeout=30, env=None):
+    """Run with an empty stdin and hand every stdout line to on_line as it arrives, until the process exits, on_line
+    returns True or timeout seconds passed; then end the child and return everything it printed. A start failure is
+    exit 1 with the error as stderr."""
+    deadline = time.monotonic() + timeout
+    seen, lines, ended = [], queue.Queue(), 'exit'
+    with tempfile.TemporaryFile() as errors:
+        try:
+            process = subprocess.Popen(argv, cwd=cwd, env=process_env(argv, env), stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=errors)
+        except OSError as exc:
+            return StreamResult(1, '', str(exc), 'exit')
+        # A thread reads the pipe: select() does not work on pipes on Windows.
+        reader = threading.Thread(target=queue_lines, args=(process.stdout, lines), daemon=True)
+        reader.start()
+        try:
+            while True:
+                try:
+                    line = lines.get(timeout=max(0, deadline - time.monotonic()))
+                except queue.Empty:
+                    ended = 'timeout'
+                    break
+                if line is None:
+                    break
+                seen.append(line)
+                if on_line(captured_text(line)):
+                    ended = 'stopped'
+                    break
+            if ended == 'exit':
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    ended = 'timeout'
+        finally:
+            stop_process(process)
+        reader.join(timeout=2)  # A grandchild may still hold the pipe; the daemon thread never blocks xq.
+        while not lines.empty():
+            seen.append(lines.get() or b'')
+        errors.seek(0)
+        return StreamResult(process.returncode, captured_text(b''.join(seen)), captured_text(errors.read()), ended)
+
+
+def own_terminal():
+    """In the child, after setsid: make its stdin (the pseudo-terminal) the controlling terminal."""
+    import fcntl
+    import termios
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+def read_terminal(process, master, deadline):
+    """Everything the process writes to the pseudo-terminal until it exits; (bytes, timed out)."""
+    import select
+    chunks = []
+    while True:
+        exited = process.poll() is not None  # Before the read: output written before the exit is still collected.
+        ready = select.select([master], [], [], 0 if exited else 0.2)[0]
+        if ready:
+            try:
+                data = os.read(master, 65536)
+            except OSError:  # EIO: the terminal was hung up.
+                data = b''
+            if data:
+                chunks.append(data)
+            elif not exited:
+                time.sleep(0.05)
+            else:
+                return b''.join(chunks), False
+        elif exited:
+            return b''.join(chunks), False
+        if time.monotonic() >= deadline:
+            return b''.join(chunks), True
+
+
+def run_pty(argv, cwd=None, timeout=30, env=None):
+    """run() for a program that insists on an interactive terminal: stdin, stdout and stderr are a wide
+    pseudo-terminal nobody types into. The output (escape sequences included) is stdout; a timeout or start failure
+    is exit 1 with the reason as stderr. POSIX only."""
+    if util.WINDOWS:
+        return subprocess.CompletedProcess(argv, 1, '', 'a pseudo-terminal is not available on Windows')
+    import fcntl
+    import pty
+    import struct
+    import termios
+    env = dict(os.environ if env is None else env)
+    env.setdefault('TERM', 'xterm-256color')
+    try:
+        master, slave = pty.openpty()
+    except OSError as exc:
+        return subprocess.CompletedProcess(argv, 1, '', str(exc))
+    process = None
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 500, 0, 0))  # Wide: URLs must not wrap.
+        process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave,
+                                   start_new_session=True, preexec_fn=own_terminal)
+        output, late = read_terminal(process, master, time.monotonic() + timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(argv, 1, '', str(exc))
+    finally:
+        # The terminal goes first: on macOS an exiting child waits until its unread output is gone.
+        os.close(slave)
+        os.close(master)
+        if process is not None:
+            stop_process(process)
+    return subprocess.CompletedProcess(argv, 1 if late else process.returncode, captured_text(output),
+                                       'timed out after {:g} s'.format(timeout) if late else '')
 
 
 def spawn_detached(argv, log_path, cwd=None, env=None):
