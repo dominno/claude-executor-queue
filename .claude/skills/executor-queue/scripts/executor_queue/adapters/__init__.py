@@ -1,8 +1,8 @@
 # ==================================================================================================================
 # ADAPTERS
 # Everything specific to one executor: Codex (companion jobs in local worktrees), agy (agy-bridge
-# artifacts), Cloud (pushed session branches with status reports) and Codex Cloud (codex cloud tasks whose diff
-# the lead collects and applies). Registered in ADAPTERS.
+# artifacts), Cloud (web sessions with pushed branches and status reports) and Codex Cloud (remote threads whose
+# pushed branch the lead collects as a diff and applies). Registered in ADAPTERS.
 # ==================================================================================================================
 """Importing this package registers the adapters in ADAPTERS (port.adapter). Adapters use PORT and CORE, never
 the CLI.

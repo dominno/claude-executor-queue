@@ -44,12 +44,6 @@ def prune_idle_hours(value):
     return hours
 
 
-def positive_attempt(value):
-    if not value.isdigit() or not 1 <= int(value) <= 100:
-        raise argparse.ArgumentTypeError('must be an attempt number from 1 to 100')
-    return int(value)
-
-
 STATUS_FIELDS = ('state', 'review_base', 'base', 'head', 'verified_head', 'worktree', 'job')
 
 
@@ -80,8 +74,8 @@ DESCRIPTION = """Offline executor ledger (stdlib, Python 3.8+).
 
 Use the project's own ledger/queue when it already has one. xq records work and never
 sends files, commits, pushes, merges or invents tasks. It starts an executor only when
-you ask it to: launch (Codex: worktree, preflight, compose, start, assign; agy: queue and run a job)
-and assign --executor codex-cloud --submit (codex cloud exec).
+you ask it to: launch (Codex: worktree, preflight, compose, start, assign; agy: queue and run a job),
+assign --executor codex-cloud --submit (codex exec --cloud) and cloud-envelope --submit (claude --cloud).
 poll and doctor query installed tools; cloud commands fetch refs from the configured origin.
 """
 
@@ -134,9 +128,9 @@ def add_setup_commands(command, task_id):
     s.add_argument('--force', action='store_true', help='start a new attempt over unverified finished work; also '
                                                          'bypasses an enforced brief_lint or stale_base refusal')
     s.add_argument('--prompt', help='composed prompt file actually launched (from compose); records prompt_sha256')
-    s.add_argument('--submit', action='store_true', help='codex-cloud: submit the task now with codex cloud exec '
+    s.add_argument('--submit', action='store_true', help='codex-cloud: submit the task now with codex exec --cloud '
                    '(without it, the task is recorded as queued backlog)')
-    s.add_argument('--dry-run', action='store_true', help='codex-cloud: print the exact codex cloud exec command and '
+    s.add_argument('--dry-run', action='store_true', help='codex-cloud: print the exact codex exec --cloud command and '
                    'the composed prompt path; record and submit nothing')
     s.add_argument('--pasted', action='store_true', help='codex-cloud: the user pasted the prompt into Codex web by '
                    'hand; moves the queued task to running (needs --branch; submits nothing)')
@@ -262,7 +256,7 @@ def add_read_commands(command):
 def add_executor_commands(command):
     """poll, agy-sync and the cloud commands, which consult executors."""
     s = command('poll', 'refresh recorded Codex jobs and local agy artifacts (codex-cloud: only with --executor or '
-                '--id, which run codex cloud status)', cmd_poll)
+                '--id, which ask its thread)', cmd_poll)
     s.add_argument('--id', help='refresh just this recorded task. Use cloud-collect for Cloud.')
     s.add_argument('--executor', choices=tuple(name for name, adapter in ADAPTERS.items() if not adapter.poll_refusal),
                    help='refresh only this executor')
@@ -283,13 +277,18 @@ def add_executor_commands(command):
     s.add_argument('--branch', help='bind the batch to this claude/ session branch')
     s.add_argument('--main', help='branch holding the pushed brief (default: config main or origin/HEAD)')
     s.add_argument('--reprint', action='store_true', help='print a recorded envelope again without reassigning')
+    s.add_argument('--submit', action='store_true', help='start the web session now with claude --cloud (needs --go; '
+                   'run it on the main branch, level with origin) and record its URL')
+    s.add_argument('--go', metavar='WORDS', help='with --submit: the user\'s exact words authorizing this batch and its '
+                   'push; quoted to the session and recorded')
+    s.add_argument('--dry-run', action='store_true', help='check and print what --submit would run; record and start '
+                   'nothing')
     s = command('codex-cloud-smoke', 'write a read-only cloud diagnostic prompt; never submits or records a task',
                 cmd_codex_cloud_smoke)
     s.add_argument('--out', help='prompt output file (default: .agents/review/codex-cloud-smoke.prompt.md)')
-    s = command('codex-cloud-collect', 'save a ready codex-cloud task\'s diff (untrusted) with its sha256, list its '
-                'paths and problems; never applies it', cmd_codex_cloud_collect)
+    s = command('codex-cloud-collect', 'fetch a done codex-cloud task\'s branch, save its diff (untrusted) with its '
+                'sha256, list its paths and problems; never applies it', cmd_codex_cloud_collect)
     s.add_argument('--id', required=True, help='codex-cloud task id')
-    s.add_argument('--attempt', type=positive_attempt, help='best-of-N attempt to collect (codex cloud diff --attempt)')
     s.add_argument('--recollect', action='store_true', help='collect again although a collected diff was already '
                    'applied (the next pass then needs the new diff applied)')
     s = command('codex-cloud-apply', 'git apply -3 a collected codex-cloud diff (sha256 re-checked) in a worktree at '

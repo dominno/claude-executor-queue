@@ -120,6 +120,7 @@ STATUS_DETAIL_SHAS = ('base', 'review_base', 'head', 'verified_head', 'replaced_
 STATUS_DETAIL_KEYS = ('worktree', 'base', 'review_base', 'job', 'head', 'verified_head', 'replaced_head', 'brief',
                       'model', 'effort', 'force_reason')
 JOB_RE = re.compile(r'^[A-Za-z0-9._:-]{1,200}$')
+SESSION_URL_RE = re.compile(r'https://[A-Za-z0-9._/-]{1,300}')
 
 
 def status_details(task):
@@ -201,6 +202,9 @@ def status_record(task, stale_hours, details=False):
         value = task.get(key)
         if isinstance(value, str) and OPTION_RE.fullmatch(value):
             record[key] = value
+    # Additive: the web page of a remote session xq started.
+    if isinstance(task.get('session_url'), str) and SESSION_URL_RE.fullmatch(task['session_url']):
+        record['session_url'] = task['session_url']
     if details:
         record.update(status_details(task))
     return record

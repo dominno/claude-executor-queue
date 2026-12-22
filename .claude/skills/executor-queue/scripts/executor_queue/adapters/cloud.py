@@ -84,15 +84,21 @@ def check_envelope_request(root, a, ids):
     return main, path, brief, stamp
 
 
-def record_envelope(root, a, ids):
-    """Pin the pushed brief and base, append one assign per task and return the envelope text."""
+def prepare_envelope(root, a, ids):
+    """Pin the pushed brief and base; returns (envelope text, one assign row per task, ledger snapshot)."""
     main, path, brief, stamp = check_envelope_request(root, a, ids)
     base = pushed_envelope_base(root, path, brief, ids, main)
-    output = envelope_text(ids, brief, base, main, a.branch)
     # Task IDs are unique across the ledger, so the first ID uniquely names
     # this handoff even when multiple envelopes use the same brief.
-    ledger.append_checked(root, [dict(event='assign', id=tid, executor=CloudAdapter.name, brief=brief, branch=a.branch,
-                            base=base, main=main, batch=Path(brief).stem, batch_id=ids[0]) for tid in ids], stamp)
+    rows = [dict(event='assign', id=tid, executor=CloudAdapter.name, brief=brief, branch=a.branch,
+                 base=base, main=main, batch=Path(brief).stem, batch_id=ids[0]) for tid in ids]
+    return envelope_text(ids, brief, base, main, a.branch), rows, stamp
+
+
+def record_envelope(root, a, ids):
+    """Append one assign per task and return the envelope text."""
+    output, rows, stamp = prepare_envelope(root, a, ids)
+    ledger.append_checked(root, rows, stamp)
     return output
 
 

@@ -66,7 +66,8 @@ def cmd_status(a):
         return 0
     for t in rows:
         record = status_record(t, a.stale_hours)
-        detail = ''.join(' {}={}'.format(key, record[key]) for key in ('model', 'effort') if key in record)
+        detail = ''.join(' {}={}'.format(key, record[key]) for key in ('model', 'effort', 'session_url')
+                         if key in record)
         print('{:<32} {:<6} {:<8} {:<7} {:<14} {}{}{}{}{}'.format(
             t['id'], t.get('executor') or display_name(str(t.get('source_executor') or '-'))[:64], t.get('status') or '-', t.get('verdict') or '-',
             t.get('by') or '-', t.get('merged') or '-', ' STALE' if stale(t, a.stale_hours) else '',

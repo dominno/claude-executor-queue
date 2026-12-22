@@ -8,6 +8,7 @@ import time
 from ...adapters import agy_sync
 from ...adapters.agy_sync import AGY_NO_RUNNER
 from ...adapters.cloud import record_cloud_reports, record_envelope, reprint_envelope
+from ...adapters.cloud_submit import submit_envelope
 from ...adapters.codex_cloud import write_codex_cloud_smoke
 from ...adapters.codex_cloud_diff import apply_cloud_diff, collect_cloud_diff
 from ...core import ledger
@@ -146,6 +147,10 @@ def cmd_cloud_envelope(a):
     root = ledger.repo_root()
     ids = a.tasks
     check_envelope_ids(ids)
+    if a.submit or a.dry_run:
+        return submit_envelope(root, a, ids)
+    if a.go is not None:
+        fail('--go only applies with --submit (or --dry-run)')
     if a.reprint:
         return reprint_envelope(root, a, ids)
     output = record_envelope(root, a, ids)
