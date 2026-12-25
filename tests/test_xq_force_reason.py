@@ -1,4 +1,5 @@
 """Forced review and integration decisions retain a bounded explanation."""
+import datetime
 import json
 
 import pytest
@@ -74,3 +75,36 @@ def test_many_legacy_forced_events_collapse_into_one_hook_line(q, capsys):
     warnings = capsys.readouterr().err
     assert 'WARN 5 forced verify/merge events have no force_reason' in warnings
     assert 'WARN forced verify for local has no force_reason' not in warnings
+
+
+def days_ago(days):
+    when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+    return when.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def test_hook_leaves_old_forced_events_to_doctor(q, capsys):
+    q.assign()
+    q.xq.append(q.repo, dict(event='finish', id='local', status='done'))
+    for _ in range(5):
+        q.xq.append(q.repo, dict(event='verify', id='local', verdict='reject', force=True, ts=days_ago(8)))
+    q.xq.append(q.repo, dict(event='close', id='local', reason='dropped'))
+    capsys.readouterr()
+    assert q.cli('hook') == 0
+    assert 'no force_reason' not in capsys.readouterr().err
+    q.cli('doctor', '--offline')
+    assert 'NOTE 5 forced verify/merge events older than 7 days have no force_reason' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('ts', [days_ago(6), 'not a time', None, 7], ids=['recent', 'unreadable', 'missing', 'number'])
+def test_hook_still_names_a_recent_or_undated_event_among_old_ones(q, capsys, ts):
+    q.assign()
+    q.xq.append(q.repo, dict(event='finish', id='local', status='done'))
+    for _ in range(5):
+        q.xq.append(q.repo, dict(event='verify', id='local', verdict='reject', force=True, ts=days_ago(30)))
+    q.xq.append(q.repo, dict(event='merge', id='local', commit=q.base, force=True, ts=ts))
+    q.xq.append(q.repo, dict(event='close', id='local', reason='dropped'))
+    capsys.readouterr()
+    assert q.cli('hook') == 0
+    warnings = capsys.readouterr().err
+    assert 'WARN forced merge for local has no force_reason' in warnings
+    assert 'forced verify' not in warnings

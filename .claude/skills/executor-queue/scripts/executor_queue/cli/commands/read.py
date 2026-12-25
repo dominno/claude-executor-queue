@@ -12,7 +12,8 @@ from ...core.capacity import preflight_status
 from ...core.config import config, write_config
 from ...core.ledger import ledger_mutation, now
 from ...core.paths import IDLE_STAMP, safe_path
-from ...core.state import is_open_task, stale, status_details, status_record, valid_id
+from ...core.state import (FORCE_REASON_HOOK_DAYS, is_open_task, stale, status_details, status_record,
+                           unexplained_forces, valid_id)
 from ...core.util import (display_name, duration_seconds, EXECUTORS, fail, LOCAL_EXECUTOR_LIMITS, short_reason,
                           SLOT_LIMITS, WINDOWS)
 from ...port.adapter import adapter_for, ADAPTERS
@@ -153,17 +154,17 @@ def cmd_hook(a):
         if task.get('merged') and task.get('worktree') and Path(task['worktree']).exists():
             print('WARN merged task {} worktree still exists: {}'.format(
                 display_name(task['id']), display_name(task['worktree'])), file=sys.stderr)
-    unexplained = [e for e in ledger.events(root)
-                   if e.get('event') in ('verify', 'merge') and e.get('force') and not e.get('force_reason')]
+    unexplained, _ = unexplained_forces(ledger.events(root))  # doctor counts the older ones
     if len(unexplained) <= 3:
         for event in unexplained:
             print('WARN forced {} for {} has no force_reason'.format(
                 event['event'], display_name(event['id'])), file=sys.stderr)
     else:
-        # Legacy events predate the required --reason; one line keeps the hook readable (the CLI now refuses new ones).
+        # The CLI refuses a force without --reason, so many recent ones mean another writer; one line stays readable.
         sample = ', '.join(display_name(e['id']) for e in unexplained[-3:])
-        print('WARN {} forced verify/merge events have no force_reason (legacy, recorded before --reason was required; '
-              'latest: {}); list them with xq events'.format(len(unexplained), sample), file=sys.stderr)
+        print('WARN {} forced verify/merge events have no force_reason (from the last {} days or undated; '
+              'latest: {}); list them with xq events'.format(len(unexplained), FORCE_REASON_HOOK_DAYS, sample),
+              file=sys.stderr)
     problems = []
     unverified = [t['id'] for t in tasks if t.get('status') in ('done', 'failed', 'blocked') and not t.get('verdict')]
     if unverified:

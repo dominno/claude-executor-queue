@@ -18,7 +18,7 @@ from ...core.ledger import append, append_many, exclude_private, ledger_mutation
 from ...core.paths import DEFAULT_LEDGER, ledger_committed, ledger_relative, PRIVATE_PATHS_SINCE, safe_path
 from ...core.repo import brief_relative, checked_worktree, default_branch, origin_default
 from ...core.review import inherited_review_base, stale_base_check, stale_base_finding
-from ...core.state import check_id_collision, JOB_RE, valid_id
+from ...core.state import check_id_collision, FORCE_REASON_HOOK_DAYS, JOB_RE, unexplained_forces, valid_id
 from ...core.util import display_name, EXECUTORS, fail, LedgerConflict, LOCAL_EXECUTOR_LIMITS, OPTION_RE, STATUS_DIR
 from ...port import runner
 from ...port.adapter import adapter_for, ADAPTERS
@@ -411,6 +411,10 @@ def doctor_repository(root, check):
         print(label + ': ' + branch)
     configured = ledger_relative(config(root))
     print('ledger: {}{}'.format(configured, ' (default)' if configured == DEFAULT_LEDGER else ' (config "ledger")'))
+    older = unexplained_forces(ledger.events(root))[1]
+    if older:
+        print('NOTE {} forced verify/merge events older than {} days have no force_reason (history; the Stop hook lists '
+              'only newer ones)'.format(len(older), FORCE_REASON_HOOK_DAYS))
     for path in private_paths(root):
         probe = path.lstrip('/') + ('probe' if path.endswith('/') else '')
         ignored = runner.run(['git', 'check-ignore', '-q', probe], cwd=root).returncode == 0

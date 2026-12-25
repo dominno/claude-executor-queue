@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.14 — 3.14.1 — 2026-12-25
+
+### Changed
+- The Stop hook lists forced verify/merge events without a `force_reason` only when they are at most 7 days old (or have
+  no readable time). Older ones are history that nobody can change; `doctor` prints their count.
+
 ## v3.14 — 3.14.0 — 2026-12-22
 
 ### Documentation

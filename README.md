@@ -324,8 +324,9 @@ The explanation is recorded as `force_reason`, separately from review evidence, 
 shown by `status --id <id>` and `events` (including JSON output).
 
 Historical ledger entries remain valid. The Stop hook warns about forced verify or
-merge events missing `force_reason`, including closed tasks; this warning never blocks
-stopping. Other commands' force behavior is unchanged.
+merge events of the last 7 days (or with no readable time) missing `force_reason`,
+including closed tasks; this warning never blocks stopping. `doctor` counts the older ones, which nobody can change
+any more. Other commands' force behavior is unchanged.
 
 ## Configuration
 

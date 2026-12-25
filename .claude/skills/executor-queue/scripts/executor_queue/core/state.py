@@ -79,6 +79,25 @@ def parse_timestamp(value):
     raise ValueError('invalid zoned ISO timestamp')
 
 
+FORCE_REASON_HOOK_DAYS = 7
+
+
+def unexplained_forces(rows):
+    """(recent, older) forced verify/merge events without a force_reason. Older than FORCE_REASON_HOOK_DAYS is
+    history nobody can change (the ledger only grows); an event with no readable time counts as recent."""
+    limit = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=FORCE_REASON_HOOK_DAYS)
+    recent, older = [], []
+    for row in rows:
+        if row.get('event') not in ('verify', 'merge') or not row.get('force') or row.get('force_reason'):
+            continue
+        try:
+            old = parse_timestamp(row.get('ts')) < limit
+        except ValueError:
+            old = False
+        (older if old else recent).append(row)
+    return recent, older
+
+
 def stale(t, hours):
     if t.get('status') != 'running' or t.get('imported'):
         return False
